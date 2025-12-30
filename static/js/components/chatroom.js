@@ -6,6 +6,7 @@ const ChatComponent = {
     let messages = [];
     let isStreaming = false;
     let currentStreamingMessageId = null;
+    let chatListenerAttached = false;
 
     const loadMessages = async () => {
       try {
@@ -66,15 +67,6 @@ const ChatComponent = {
         this.startSearchIndicator(currentStreamingMessageId);
         scrollToBottom();
 
-        // messageIndex = this.getMessageIndex(
-        //   currentStreamingMessageId,
-        //   messages
-        // );
-
-        // if (messageIndex === -1) {
-        //   throw new Error("Streaming message not found");
-        // }
-        // const msg = messages[messageIndex];
         const msg = messageStore.getMessage(currentStreamingMessageId);
         console.log("Streaming Messages:", msg);
         const responseData = await API.getAssistantResponse(
@@ -113,43 +105,8 @@ const ChatComponent = {
           render();
           scrollToBottom();
 
-          // this make sure at least 1 of the job is available
-          // msg.pages = await this.checkChunkStatus(msg.jobId, 40, 500).chunk_completed;
-          // console.log(
-          //   `Pages available for job ${msg.jobId}: responseData.total_chunks`
-          // );
           await pollForPages(msg.id, msg.jobId);
         }
-
-        /* 
-      
-        // fetch data for the first page
-
-        // const firstChunk = await this.handleChunkPage(
-        //   msg.jobId,
-        //   msg.currentPage,
-        //   msg.originalPrompt
-        // );
-
-        // msg.chunks[msg.currentPage] = firstChunk;
-        // msg.content = firstChunk;
-        // render();
-        // scrollToBottom();
-
-        //poll after some page has been completed return data with link to the next chunk until it get for all the chunks
-
-        // updateMessageRoleAndFetchingStatus("assistant", false);
-        // isStreaming = false;
-        render();
-        scrollToBottom();
-        msg.isStreaming = false;
-        isStreaming = false;
-
-        // await simulateStreaming(
-        //   currentStreamingMessageId,
-        //   msg.content || this.generateResponse(content)
-        // );
-      */
 
         console.log(`message : ${JSON.stringify(msg).slice(0, 100)}`);
       } catch (error) {
@@ -307,6 +264,39 @@ const ChatComponent = {
       return;
     };
 
+    // listen to pagination events
+    chatView.addEventListener("click", (e) => {
+      console.log("Pagination click event:", e);
+      const btn = e.target.closest(".pagination-btn");
+      if (!btn) return;
+
+      const container = btn.closest(".pagination-controls");
+      if (!container) return;
+
+      const messageId = container.dataset.messageId;
+      const action = btn.dataset.action;
+
+      const msg = messageStore.getMessage(messageId);
+      if (!msg) return;
+
+      const page =
+        action === "next" ? msg.currentPage + 1 : msg.currentPage - 1;
+
+      document.dispatchEvent(
+        new CustomEvent("chat:loadPage", {
+          detail: { messageId, page },
+        })
+      );
+    });
+
+    if (!chatListenerAttached) {
+      document.addEventListener("chat:loadPage", (e) => {
+        const { messageId, page } = e.detail;
+        loadPage(messageId, page);
+      });
+      chatListenerAttached = true;
+    }
+
     const scrollToBottom = () => {
       setTimeout(() => {
         const messagesContainer = chatView.querySelector(".messages-container");
@@ -364,19 +354,24 @@ const ChatComponent = {
                 ${
                   message.pages >= 1 && message.content
                     ? `
-                <div class="pagination-controls">
-                  <button class="pagination-btn" onclick="PaginationComponent.loadPreviousPage('${
-                    message.id
-                  }')" ${message.currentPage <= 1 ? "disabled" : ""}>
+                <div class="pagination-controls"
+                    data-message-id="${message.id}">
+                  <button class="pagination-btn"
+                          data-action="prev"
+                          ${message.currentPage <= 1 ? "disabled" : ""}>
                     ⬅ Previous
                   </button>
+
                   <span>Page ${message.currentPage} of ${message.pages}</span>
-                  <button class="pagination-btn" onclick="PaginationComponent.loadNextPage('${
-                    message.id
-                  }')" ${
-                        message.currentPage >= message.pages ? "disabled" : ""
-                      }>
-                   Next ➡
+
+                  <button class="pagination-btn"
+                          data-action="next"
+                          ${
+                            message.currentPage >= message.pages
+                              ? "disabled"
+                              : ""
+                          }>
+                    Next ➡
                   </button>
                 </div>
               `
