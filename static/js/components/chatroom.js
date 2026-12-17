@@ -33,8 +33,6 @@ const ChatComponent = {
         };
 
         messageStore.addMessage(userMessage);
-        console.log("User Message:", messages);
-        console.log("User Message:", messages.length);
         render();
         scrollToBottom();
 
@@ -71,7 +69,7 @@ const ChatComponent = {
         console.log("Streaming Messages:", msg);
         const responseData = await API.getAssistantResponse(
           conversation.id,
-          userMessage
+          userMessage,
         );
         console.log("processing id:", responseData.job_id);
 
@@ -79,7 +77,7 @@ const ChatComponent = {
 
         console.log(
           "Assistant Response Data:",
-          JSON.stringify(responseData).slice(0, 100)
+          JSON.stringify(responseData).slice(0, 100),
         );
 
         if (responseData.status === "done") {
@@ -99,7 +97,7 @@ const ChatComponent = {
         if (responseData.status === "created") {
           msg.processingMessage = this.generateProcessingMessage(
             content,
-            responseData.message
+            responseData.message,
           );
           console.log("Processing Message:", msg.processingMessage);
           render();
@@ -110,30 +108,11 @@ const ChatComponent = {
 
         console.log(`message : ${JSON.stringify(msg).slice(0, 100)}`);
       } catch (error) {
-        console.error("Error sending message:", error);
-        alert(`[ChatRoom Error]`);
-        msg.processingMessage = "No response from assistant.";
-        isStreaming = false;
-        currentStreamingMessageId = null;
-        render();
-      } finally {
-        this.stopSearchIndicator();
-      }
-    };
-
-    const updateMessageRoleAndFetchingStatus = (
-      role,
-      fetchStatus,
-      message = null
-    ) => {
-      const messageIndex = messages.findIndex(
-        (m) => m.id === currentStreamingMessageId
-      );
-      if (messageIndex !== -1) {
-        messages[messageIndex].role = role; // Switch role to show content
-        messages[messageIndex].metadata.isFetching = fetchStatus;
-        messages[messageIndex].content =
-          message || messages[messageIndex].content;
+        handleStreamingFailure(
+          currentStreamingMessageId,
+          error || "No response from assistant.",
+        );
+        console.log(`[ChatRoom Error] ${error}`);
       }
     };
 
@@ -163,6 +142,38 @@ const ChatComponent = {
       }
     };
 
+    const handleStreamingFailure = (messageId, error) => {
+      console.error("Streaming failed:", error);
+
+      const msg = messageStore.getMessage(messageId);
+
+      if (!msg || !msg.isStreaming) return;
+
+      msg.content = `
+        ⚠️ **Something went wrong**
+
+        The request failed while generating a response.
+
+        - **Error:** ${error?.message || error || "Unknown error"}
+        - **Time:** ${new Date().toLocaleString()}
+
+        Please try again.
+          `;
+
+      msg.isStreaming = false;
+      msg.metadata.isFetching = false;
+      msg.processingMessage = null;
+
+      // global state
+      isStreaming = false;
+      currentStreamingMessageId = null;
+
+      // UI cleanup
+      this.stopSearchIndicator(messageId);
+      render();
+      scrollToBottom();
+    };
+
     const stopStreaming = () => {
       if (isStreaming && currentStreamingMessageId) {
         isStreaming = false;
@@ -173,7 +184,7 @@ const ChatComponent = {
 
     const updateMessageDisplay = (messageId, content) => {
       const messageEl = chatView.querySelector(
-        `[data-message-id="${messageId}"] .message-content`
+        `[data-message-id="${messageId}"] .message-content`,
       );
       if (messageEl) {
         messageEl.innerHTML = MarkdownParser.parse(content);
@@ -188,45 +199,51 @@ const ChatComponent = {
      */
     const pollForPages = async (messageId, jobId) => {
       let lastPages = 0;
-
-      const interval = setInterval(async () => {
-        try {
-          const response = await this.checkChunkStatus(jobId, 40, 500);
-          const pagesAvailable = response.completed_chunks.length;
-
-          // const idx = this.getMessageIndex(messageId, messages);
-
-          if (response.status === "done" || response.status === "error") {
+      try {
+        const interval = setInterval(async () => {
+          if (!this.isNetworkAvailable()) {
             clearInterval(interval);
+            handleStreamingFailure(messageId, new Error("Network unavailable"));
             return;
           }
+          try {
+            const response = await this.checkChunkStatus(jobId, 40, 500);
+            const pagesAvailable = response.completed_chunks.length;
 
-          const msg = messageStore.getMessage(messageId);
-          if (pagesAvailable > lastPages) {
-            msg.pages = pagesAvailable;
-            lastPages = pagesAvailable;
+            // const idx = this.getMessageIndex(messageId, messages);
 
-            // 🔥 FIRST PAGE ARRIVED
-            if (msg.currentPage === 1 && !msg.chunks[1]) {
-              await loadPage(messageId, response.completed_chunks[0]);
+            if (response.status === "done" || response.status === "error") {
+              clearInterval(interval);
+              return;
             }
-            render(); // enables Next button immediately
+
+            const msg = messageStore.getMessage(messageId);
+            if (pagesAvailable > lastPages) {
+              msg.pages = pagesAvailable;
+              lastPages = pagesAvailable;
+
+              // 🔥 FIRST PAGE ARRIVED
+              if (msg.currentPage === 1 && !msg.chunks[1]) {
+                await loadPage(messageId, response.completed_chunks[0]);
+              }
+              render(); // enables Next button immediately
+            }
+          } catch (error) {
+            clearInterval(interval);
+            handleStreamingFailure(messageId, error);
           }
-        } catch (error) {
-          console.error("Polling error:", error);
-          clearInterval(interval);
-          throw error;
-        }
-      }, 1500);
+        }, 1500);
+      } catch (error) {
+        handleStreamingFailure(messageId, error);
+      }
     };
 
     const loadPage = async (messageId, page) => {
       console.log(`Loading page ${page} for message ID: ${messageId}`);
-      // const idx = this.getMessageIndex(messageId, messages);
-      // if (idx === -1) return;
 
-      // const msg = messages[idx];
       const msg = messageStore.getMessage(messageId);
+      if (!msg) return;
+
       console.log(`loadpage page number: ${page}, msg.pages: ${msg.pages}`);
       if (page < 1 || page > msg.pages) return;
 
@@ -239,34 +256,40 @@ const ChatComponent = {
         return;
       }
 
-      // Fetch new chunk
-      msg.metadata.isFetching = true;
+      try {
+        msg.metadata.isFetching = true;
 
-      const chunk = await this.handleChunkPage(
-        msg.jobId,
-        page,
-        msg.originalPrompt
-      );
+        const chunk = await this.handleChunkPage(
+          msg.jobId,
+          page,
+          msg.originalPrompt,
+        );
 
-      msg.chunks[page] = chunk;
-      msg.currentPage = page;
-      msg.content = chunk;
-      console.log(
-        `Loaded page ${page} for message: ${JSON.stringify(msg).slice(0, 100)}`
-      );
-      msg.isStreaming = false;
-      msg.metadata.isFetching = false;
-      isStreaming = false;
-      currentStreamingMessageId = null;
-      this.stopSearchIndicator();
-      render();
-      scrollToBottom();
-      return;
+        msg.chunks[page] = chunk;
+        msg.currentPage = page;
+        msg.content = chunk;
+
+        console.log(
+          `Loaded page ${page} for message: ${JSON.stringify(msg).slice(0, 100)}`,
+        );
+
+        // This page load completes streaming
+        msg.isStreaming = false;
+        msg.metadata.isFetching = false;
+
+        isStreaming = false;
+        currentStreamingMessageId = null;
+
+        this.stopSearchIndicator();
+        render();
+        scrollToBottom();
+      } catch (err) {
+        handleStreamingFailure(messageId, err);
+      }
     };
 
     // listen to pagination events
     chatView.addEventListener("click", (e) => {
-      console.log("Pagination click event:", e);
       const btn = e.target.closest(".pagination-btn");
       if (!btn) return;
 
@@ -285,7 +308,7 @@ const ChatComponent = {
       document.dispatchEvent(
         new CustomEvent("chat:loadPage", {
           detail: { messageId, page },
-        })
+        }),
       );
     });
 
@@ -321,8 +344,8 @@ const ChatComponent = {
           isUser
             ? "user-message"
             : isSystem
-            ? "system-message"
-            : "assistant-message"
+              ? "system-message"
+              : "assistant-message"
         }" data-message-id="${message.id}">
           ${
             !isUser
@@ -352,7 +375,7 @@ const ChatComponent = {
                 ${MarkdownParser.parse(message.content)}
 
                 ${
-                  message.pages >= 1 && message.content
+                  message.pages > 1 && message.content
                     ? `
                 <div class="pagination-controls"
                     data-message-id="${message.id}">
@@ -583,7 +606,7 @@ const ChatComponent = {
     if (!currentMessageId) return;
 
     const statusEl = document.getElementById(
-      `search-status-${currentMessageId}`
+      `search-status-${currentMessageId}`,
     );
     const textEl = document.getElementById(`search-text-${currentMessageId}`);
     const dotsEl = document.getElementById(`search-dots-${currentMessageId}`);
@@ -612,11 +635,11 @@ const ChatComponent = {
     }, 2500);
   },
 
-  stopSearchIndicator() {
+  stopSearchIndicator(messageId) {
     clearInterval(this.dotInterval);
     clearInterval(this.messageInterval);
 
-    const statusEl = document.getElementById("search-status");
+    const statusEl = document.getElementById(`search-status-${messageId}`);
     if (statusEl) {
       statusEl.classList.add("hidden");
     }
@@ -726,7 +749,7 @@ const ChatComponent = {
     return new Promise((resolve) => setTimeout(resolve, ms));
   },
 
-  async poolJobStatus(jobId, maxRetries = 40, interval = 2000) {
+  async pollJobStatus(jobId, maxRetries = 40, interval = 2000) {
     let attempts = 0;
 
     while (attempts < maxRetries) {
@@ -741,7 +764,7 @@ const ChatComponent = {
         if (finalStatus.status === "error") {
           throw new Error(
             `${finalStatus.status}: message:${finalStatus?.message}` ||
-              "job failed"
+              "job failed",
           );
         }
       } catch (err) {
@@ -751,35 +774,46 @@ const ChatComponent = {
 
       await this.sleep(interval);
     }
-    throw new Error("pooling timed out");
+    throw new Error("polling timed out");
   },
 
-  async checkChunkStatus(jobId, maxRetries = 40, interval = 2000) {
-    let attempts = 0;
-    while (attempts < maxRetries) {
-      attempts++;
-      try {
-        response = await API.getMessageStatus(jobId);
-        console.log(`check some job status: ${JSON.stringify(response)}`);
+  async checkChunkStatus(jobId) {
+    const response = await API.getMessageStatus(jobId);
+    console.log(`check some job status: ${JSON.stringify(response)}`);
 
-        if (response.status === "error") {
-          throw new Error(
-            `${jobId} ${response.status}: message:${response?.message}` ||
-              "job failed"
-          );
-        }
-
-        if (response.completed_chunks.length > 0) {
-          return response;
-        }
-      } catch (err) {
-        console.error("some job status:", err);
-        throw err;
-      }
-      await this.sleep(interval);
+    if (response.status === "error") {
+      throw new Error(response.message);
     }
-    throw new Error("Some job status timed out without any completed chunk");
+
+    return response;
   },
+
+  // async checkChunkStatus(jobId, maxRetries = 40, interval = 2000) {
+  //   let attempts = 0;
+  //   while (attempts < maxRetries) {
+  //     attempts++;
+  //     try {
+  //       response = await API.getMessageStatus(jobId);
+  //       console.log(`check some job status: ${JSON.stringify(response)}`);
+
+  //       if (response.status === "error") {
+  //         throw new Error(
+  //           `${jobId} ${response.status}: message:${response?.message}` ||
+  //             "job failed",
+  //         );
+  //       }
+
+  //       if (response.completed_chunks.length > 0) {
+  //         return response;
+  //       }
+  //     } catch (err) {
+  //       console.error("some job status:", err);
+  //       throw err;
+  //     }
+  //     await this.sleep(interval);
+  //   }
+  //   throw new Error("Some job status timed out without any completed chunk");
+  // },
 
   async handleChunkPage(jobId, page, userMessage) {
     try {
@@ -798,5 +832,9 @@ const ChatComponent = {
 
   getMessageIndex(messageId, messages) {
     return messages.findIndex((m) => m.id === messageId);
+  },
+
+  isNetworkAvailable() {
+    return navigator.onLine !== false;
   },
 };

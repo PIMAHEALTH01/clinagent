@@ -11,36 +11,31 @@ from requests.exceptions import RequestException
 from core.preprocessor import normalize_full_study_fields
 
 load_dotenv()
-# "https://clinicaltrials.gov/api/v2/studies"
 API_URL = os.getenv("CLINICAL_TRIAL_URL")
 
 ct = ClinicalTrials()
 
 
 def run_full_studies(search_expr: str, max_studies: int = 50):
-
     try:
         full_studies = ct.get_full_studies(
             search_expr=search_expr, max_studies=max_studies)
-
-        print("#######################################")
-        print(f'full_studies func: len {len(full_studies)}')
-        print("#######################################")
-
-        col = full_studies[0]
-        if len(full_studies) > 1:
-            col = normalize_full_study_fields(col)
-        # print(f'full_studies func: {str(full_studies)[:700]}')
-
-        df = pd.DataFrame.from_records(
-            full_studies[1:], columns=col)
-        df.to_csv("guides/full_studies.csv", index=False)
-
-        return df.to_dict(orient="records")
-
     except Exception as e:
-        print(f"[full studies] Error fetching full studies: {e}")
+        raise RuntimeError(
+            "ClinicalTrials.gov full-studies request failed") from e
+
+    if not full_studies:
         return []
+
+    col = full_studies[0]
+    if len(full_studies) > 1:
+        col = normalize_full_study_fields(col)
+
+    df = pd.DataFrame.from_records(
+        full_studies[1:], columns=col)
+    df.to_csv("guides/full_studies.csv", index=False)
+
+    return df.to_dict(orient="records")
 
 
 def run_study_fields(search_expr: str, fields: list, max_studies: int = 100, fmt: str = "json"):
@@ -59,7 +54,6 @@ def run_study_fields(search_expr: str, fields: list, max_studies: int = 100, fmt
 
     search_expr = search_expr.replace(" ", "+")
     cleaned_fields = clean_fields(fields)
-    print(f'[cleaned fields] {cleaned_fields}')
 
     results = ct.get_study_fields(
         search_expr=search_expr,
@@ -67,10 +61,6 @@ def run_study_fields(search_expr: str, fields: list, max_studies: int = 100, fmt
         max_studies=max_studies,
         fmt=fmt,
     )
-
-    print("#######################################")
-    print(f'results run field function: {str(results)[:100]}...')
-    print("#######################################")
 
     parse_results, _ = parse_clinical_studies(results.get("studies", []))
 

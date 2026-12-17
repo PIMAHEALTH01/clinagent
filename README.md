@@ -1,8 +1,3 @@
-Below is a **clean, professional, GitHub-ready README.md** you can drop straight into your repository.
-It’s written the way **good open-source AI infra projects** present themselves: clear purpose, architecture, setup, and usage — without over-engineering or marketing fluff.
-
----
-
 # 🧬 Clinical Trials AI Search & Summarization Platform
 
 An AI-powered search application that retrieves clinical trials from **ClinicalTrials.gov**, summarizes results using **LLMs**, and delivers fast, paginated insights through a **ChatGPT-like UI**.
@@ -224,7 +219,6 @@ Returns the **final aggregated Markdown summary**.
 
 1. User submits query
 2. UI shows:
-
    - “Searching trials…”
    - “Summarizing page 1 of 4…”
 

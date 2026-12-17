@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import argparse
+import logging
 from typing import List, Dict, Any, Optional
 
 from dotenv import load_dotenv
@@ -16,6 +17,7 @@ from core.clinicaltrials import (
 
 from core.llm import llm_summarize as core_llm_summarize, refine_query
 from flask import Flask, request, jsonify, render_template
+from werkzeug.exceptions import BadRequest
 
 # Load environment if present
 load_dotenv()
@@ -42,6 +44,19 @@ def apply_filters(trials: List[Dict[str, Any]], phase: str = "", status: str = "
 def extract_from_sentence(text: str) -> Dict[str, str]:
     """Wrapper delegating to core NLP heuristics."""
     return core_extract_from_sentence(text)
+
+
+def configure_logging() -> int:
+    level_name = os.getenv("LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, None)
+    if not isinstance(level, int):
+        raise ValueError(f"Invalid LOG_LEVEL: {level_name}")
+
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    return level
 
 
 def print_trials(trials: List[Dict[str, Any]], limit: Optional[int] = None) -> None:
@@ -135,7 +150,9 @@ def agent_mode(initial_query: str, page_size: int = 5) -> None:
 
 
 def build_web_app() -> Flask:
+    log_level = configure_logging()
     app = Flask(__name__)
+    app.logger.setLevel(log_level)
 
     @app.get("/")
     def index():
@@ -145,7 +162,8 @@ def build_web_app() -> Flask:
     def chat_api():
         try:
             payload = request.get_json(force=True) or {}
-        except Exception:
+        except BadRequest:
+            app.logger.warning("Invalid JSON in chat request; treating payload as empty")
             payload = {}
 
         message = (payload.get("message") or "").strip()
@@ -218,6 +236,8 @@ def build_web_app() -> Flask:
             try:
                 from clinagent_crewai import build_crew  # lazy import to avoid hard dependency
             except Exception as e:
+                app.logger.warning(
+                    "Agent pipeline unavailable: %s", e.__class__.__name__)
                 return jsonify({
                     "reply": f"Agent pipeline not available: {e.__class__.__name__}: {e}\n\nInstall deps:\n  pip install -r requirements.txt\nOr uncheck 'Use Agents' and try again.",
                     "state": state,
@@ -249,7 +269,10 @@ def build_web_app() -> Flask:
 
         if message.lower() == "show" or state.get("query"):
             q = state.get("query", "").strip()
-            print(f"the current state {state}")
+            app.logger.debug(
+                "Processing chat request (agent_mode=%s)",
+                bool(state.get("agent")),
+            )
             if not q:
                 return jsonify({"reply": "Provide a query, e.g. 'phase 3 diabetes', or use 'refine <query>'.", "state": state})
             try:
@@ -258,6 +281,8 @@ def build_web_app() -> Flask:
                     try:
                         from clinagent_crewai import build_crew  # lazy import to avoid hard dependency
                     except Exception as e:
+                        app.logger.warning(
+                            "Agent pipeline unavailable: %s", e.__class__.__name__)
                         return jsonify({
                             "reply": f"Agent pipeline not available: {e.__class__.__name__}: {e}\n\nInstall deps:\n  pip install -r requirements.txt\nOr uncheck 'Use Agents' and try again.",
                             "state": state,
@@ -271,6 +296,7 @@ def build_web_app() -> Flask:
                     try:
                         text = str(result) if result is not None else ""
                     except Exception:
+                        app.logger.exception("Unable to serialize agent result")
                         text = ""
 
                     if text and text.strip():
@@ -332,12 +358,14 @@ def build_web_app() -> Flask:
                         trials, key="last_update", descending=True)
                 # 'limit' already parsed above
             except Exception as e:
+                app.logger.exception("Trial search or filtering failed")
                 return jsonify({"reply": f"Error: {e}", "state": state})
 
             # Format listing with optional limit
             listing = core_format_trials(trials, limit=limit or 10)
 
             summary = llm_summarize(trials, q)
+            app.logger.info("Chat request completed with %d trial results", len(trials))
             debug_info = ""
             if state.get("debug"):
                 debug_info = f"\n\n[debug] refined_query={refined_q} filters={fdict} python={sys.executable}"

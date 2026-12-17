@@ -1,6 +1,7 @@
 """
 Background task queue for incremental summarization.
 Uses Celery + Redis as broker (optional; gracefully degrades).
+docker start redis-clinagent
 celery -A your_module_name worker --loglevel=info
 Tasks:
   - summarize_chunk: Chunk studies and summarize incrementally
@@ -75,9 +76,23 @@ if CELERY_AVAILABLE and celery_app:
             f"[TASK] Summarizing chunk {chunk_index} of job {job_id}...")
 
         try:
-            summary = summarize_studies_json(
-                query=query, studies=chunk_data, model=model,
+            logger.info(
+                "Provider=OpenAI stage=chunk-summarization job_id=%s chunk=%d",
+                job_id,
+                chunk_index,
             )
+            try:
+                summary = summarize_studies_json(
+                    query=query, studies=chunk_data, model=model,
+                )
+            except Exception:
+                logger.exception(
+                    "Provider=OpenAI stage=chunk-summarization failed "
+                    "job_id=%s chunk=%d",
+                    job_id,
+                    chunk_index,
+                )
+                raise
 
             if summary is None:
                 logger.warning("Received empty summary from LLM")
@@ -88,7 +103,12 @@ if CELERY_AVAILABLE and celery_app:
                     "message": "Empty summary from LLM"
                 }
 
-            logger.info(f"[TASK] Chunk {chunk_index} summary generated")
+            logger.info(
+                "Provider=OpenAI stage=chunk-summarization completed "
+                "job_id=%s chunk=%d",
+                job_id,
+                chunk_index,
+            )
 
             set_cached_chunk_summary(
                 job_id, chunk_index=chunk_index, chunk_summary=summary)
@@ -100,7 +120,11 @@ if CELERY_AVAILABLE and celery_app:
             )
 
             logger.info(
-                f"[TASK] ✓ Chunk {chunk_index} / {total_chunks} of job {job_id} completed and cached content {summary[:50]}")
+                "[TASK] Chunk %d / %d of job %s completed and cached",
+                chunk_index,
+                total_chunks,
+                job_id,
+            )
 
             return {
                 "job_id": job_id,
@@ -109,9 +133,13 @@ if CELERY_AVAILABLE and celery_app:
                 "summary": summary[:100]
             }
 
-        except Exception as e:
-            logger.error(
-                f"[TASK] ✗ chunk {chunk_index} / {total_chunks} of job {job_id} failed: {e}")
+        except Exception:
+            logger.exception(
+                "[TASK] Chunk %d / %d of job %s failed",
+                chunk_index,
+                total_chunks,
+                job_id,
+            )
 
             return {
                 "job_id": job_id,
@@ -217,8 +245,16 @@ if CELERY_AVAILABLE and celery_app:
 
             """
 
-            final_summary = summarize_studies_json(
-                query=query, studies=chunk_summaries, model=model, system_prompt=final_sys_prompt)
+            try:
+                final_summary = summarize_studies_json(
+                    query=query, studies=chunk_summaries, model=model,
+                    system_prompt=final_sys_prompt)
+            except Exception:
+                logger.exception(
+                    "Provider=OpenAI stage=final-aggregation failed job_id=%s",
+                    job_id,
+                )
+                raise
 
             set_cached_summary(job_id, summary=final_summary)
 
@@ -233,8 +269,12 @@ if CELERY_AVAILABLE and celery_app:
                 total_chunks=total_chunks,
             )
             logger.info(
-                f"[TASK] ✓ Aggregation complete for job {job_id} the total chunks {total_chunks}   ")
-            print(f"[TASK] Final Summary: {final_summary[:200]}...")
+                "Provider=OpenAI stage=final-aggregation completed job_id=%s "
+                "total_chunks=%d",
+                job_id,
+                total_chunks,
+            )
+            logger.info("[TASK] Final summary cached for job %s", job_id)
 
             return {
                 "status": "done",
@@ -242,8 +282,8 @@ if CELERY_AVAILABLE and celery_app:
                 "summary": final_summary
             }
 
-        except Exception as e:
-            logger.error(f"[TASK] ✗ Aggregation failed: {e}")
+        except Exception as error:
+            logger.exception("[TASK] Aggregation failed for job %s", job_id)
 
             set_job_status(
                 job_id=job_id,
@@ -255,7 +295,7 @@ if CELERY_AVAILABLE and celery_app:
             return {
                 "status": "error",
                 "job_id": job_id,
-                "error": str(e)
+                "error": str(error)
             }
 
     @celery_app.task(name="core.task.orchestrate_task")

@@ -34,7 +34,7 @@ const API = {
 
   async getMessages(conversationId) {
     const response = await fetch(
-      Config.getApiUrl(`/conversations/${conversationId}/messages`)
+      Config.getApiUrl(`/conversations/${conversationId}/messages`),
     );
     if (!response.ok) throw new Error("Failed to get messages");
     return response.json();
@@ -47,31 +47,50 @@ const API = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content, role: "user" }),
-      }
+      },
     );
     if (!response.ok) throw new Error("Failed to send message");
     return response.json();
   },
 
   async getAssistantResponse(conversationId, message) {
-    // const response = await fetch(
-    //   Config.getApiUrl(
-    //     `/conversations/${conversationId}/messages/${messageId}/response`
-    //   )
-    // );
-    const response = await fetch(Config.getApiUrl(`/ask`), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, role: "user" }),
-    });
-    if (!response.ok) throw new Error("Failed to get assistant response");
-    return response.json();
+    try {
+      const response = await fetch(Config.getApiUrl(`/ask`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, role: "user" }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        let errorMessage = `Request failed: ${response.status}`;
+        let requestId = response.headers.get("X-Request-ID");
+        try {
+          const errorData = JSON.parse(errorText);
+          if (typeof errorData.error === "string") {
+            errorMessage = errorData.error;
+          }
+          requestId = errorData.request_id || requestId;
+        } catch {
+          // Keep the status-based message for non-JSON error responses.
+        }
+        console.error("Server error:", response.status, errorMessage, requestId);
+        throw new Error(
+          `${errorMessage}${requestId ? ` (Request ID: ${requestId})` : ""}`,
+        );
+      }
+
+      return await response.json();
+    } catch (err) {
+      console.error("Fetch failed:", err);
+      throw err;
+    }
   },
 
   //http://127.0.0.1:5000/job_status?job_id=query:729204d47061f731
   async getMessageStatus(queryId) {
     const response = await fetch(
-      Config.getApiUrl(`/job_status?job_id=${queryId}`)
+      Config.getApiUrl(`/job_status?job_id=${queryId}`),
     );
     if (!response.ok) throw new Error("Failed to get message status");
     return response.json();
@@ -80,7 +99,7 @@ const API = {
   //http://127.0.0.1:5000/final_summary?job_id=query:729204d47061f731
   async getFinalSummary(queryId) {
     const response = await fetch(
-      Config.getApiUrl(`/final_summary?job_id=${queryId}`)
+      Config.getApiUrl(`/final_summary?job_id=${queryId}`),
     );
     if (!response.ok) throw new Error("Failed to get final summary");
     return response.json();
@@ -89,7 +108,7 @@ const API = {
   // http://127.0.0.1:5000/chunk_page/query:a6565ddab537dc81?page=1
   async getChunkPage(queryId, page = 1) {
     const response = await fetch(
-      Config.getApiUrl(`/chunk_page/${queryId}?page=${page}`)
+      Config.getApiUrl(`/chunk_page/${queryId}?page=${page}`),
     );
     if (!response.ok)
       throw new Error(`Failed to get chunk ${page} for ${queryId}`);

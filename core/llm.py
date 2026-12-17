@@ -86,29 +86,26 @@ def summarize_studies_json(
         Markdown summary string
     """
     if not _client:
-        return "OpenAI API key not configured. Set OPENAI_API_KEY and retry."
+        raise RuntimeError(
+            "OpenAI API key is not configured. Set OPENAI_API_KEY and retry.")
 
-    try:
-        completion = _client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": json.dumps({
-                        "user query": query,
-                        "num_studies": len(studies),
-                        "studies": studies
-                    }, indent=2)
-                }
-            ],
-            # max_tokens=max_tokens,
-            temperature=0.4,
-        )
-        print(f"[LLM] ✓ Summary generated using: {str(completion)}")
-        return completion.choices[0].message.content.strip()
-    except Exception as e:
-        return f"Error summarizing: {str(e)}"
+    completion = _client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps({
+                    "user query": query,
+                    "num_studies": len(studies),
+                    "studies": studies
+                }, indent=2)
+            }
+        ],
+        # max_tokens=max_tokens,
+        temperature=0.4,
+    )
+    return completion.choices[0].message.content.strip()
 
 
 def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str = "gpt-4.1-mini", temperature: float = 0.4) -> str:

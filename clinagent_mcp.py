@@ -1,9 +1,14 @@
-from flask import Flask, request, jsonify, render_template
+from flask import Flask, g, request, jsonify, render_template
 from openai import OpenAI
 from dotenv import load_dotenv
 from datetime import datetime, timezone
+from flask_cors import CORS
+from werkzeug.exceptions import HTTPException
+import logging
 import os
 import json
+import time
+import uuid
 from core.clinicaltrials import run_full_studies, run_study_fields
 from core.preprocessor import resolve_field_set, shrink_trials, normalize_field_names, load_studies_from_csv
 from core.tasks import orchestrate_task, CELERY_AVAILABLE
@@ -12,7 +17,7 @@ from core.cache import (_make_key, get_cached_summary, get_cached_raw, set_cache
 from core.llm import summarize_studies_json
 from core.utils import calculate_chunk_progress_percentage
 
-clear_all_caches()
+# clear_all_caches()
 
 load_dotenv()
 _CHUNK_SUMMARIZER_OPENAI_MODEL = os.getenv(
@@ -60,9 +65,56 @@ Below is the content of trial data to summarize.
 """)
 
 
-# clear_all_caches()
+_LOG_LEVEL_NAME = os.getenv("LOG_LEVEL", "INFO").upper()
+_LOG_LEVEL = getattr(logging, _LOG_LEVEL_NAME, logging.INFO)
+
+if not isinstance(_LOG_LEVEL, int):
+    _LOG_LEVEL = logging.INFO
+logging.basicConfig(
+    level=_LOG_LEVEL,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 app = Flask(__name__, static_url_path="", static_folder="static")
+app.logger.setLevel(_LOG_LEVEL)
+app.config['CORS_HEADERS'] = 'Content-Type'
+
+CORS(app, origins=["http://127.0.0.1:5050"])
+
+
+@app.before_request
+def assign_request_id():
+    g.request_id = uuid.uuid4().hex[:12]
+    g.request_started_at = time.perf_counter()
+
+
+@app.after_request
+def log_request(response):
+    duration_ms = (time.perf_counter() - g.request_started_at) * 1000
+    app.logger.log(
+        logging.ERROR if response.status_code >= 500 else
+        logging.WARNING if response.status_code >= 400 else logging.INFO,
+        "request_id=%s method=%s path=%s status=%d duration_ms=%.1f",
+        g.request_id,
+        request.method,
+        request.path,
+        response.status_code,
+        duration_ms,
+    )
+    response.headers["X-Request-ID"] = g.request_id
+    return response
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(error):
+    if isinstance(error, HTTPException):
+        return error
+
+    app.logger.exception("Unhandled exception request_id=%s", g.request_id)
+    return jsonify({
+        "error": "Internal server error.",
+        "request_id": g.request_id,
+    }), 500
 
 
 TOOLS = [
@@ -109,22 +161,53 @@ def index():
     return render_template("demo.html")
 
 
+@app.get("/app_status")
+def app_status():
+    """Check application health."""
+    return jsonify({"status": "active", "celery_available": CELERY_AVAILABLE})
+
+
 @app.post("/ask")
 def ask():
-    '''
+    """
     are there any trials on breast cancer that doesn't involve chemotherapy
 
     sample of input:
     ser input: {'id': '1764632899771', 'role': 'user',
     'content': "2 trials on breast cancer that doesn't involve chemotherapy", 'is_streaming': False, 'conversation_id': 2}
-    '''
-    query = request.json.get("message", "")
+    """
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        app.logger.warning("Rejected invalid /ask JSON request request_id=%s",
+                           g.request_id)
+        return jsonify({
+            "error": "Request body must be a JSON object.",
+            "request_id": g.request_id,
+        }), 400
+
+    query = payload.get("message", "")
     user_message = query.get("content", "") if isinstance(
         query, dict) else str(query)
+    if not isinstance(user_message, str) or not user_message.strip():
+        app.logger.warning("Rejected empty /ask message request_id=%s",
+                           g.request_id)
+        return jsonify({
+            "error": "Message content is required.",
+            "request_id": g.request_id,
+        }), 400
 
-    print(f"[ASK] User input: {user_message[:80]}...")
+    app.logger.info("Step=request-validated request_id=%s", g.request_id)
+    if client is None:
+        app.logger.error("OpenAI API key is not configured request_id=%s",
+                         g.request_id)
+        return jsonify({
+            "error": "OpenAI API key is not configured.",
+            "request_id": g.request_id,
+        }), 503
 
     # ===== STAGE 1: GENERATE SEARCH EXPRESSION =====
+    app.logger.info(
+        "Provider=OpenAI stage=search-expression request_id=%s", g.request_id)
     try:
         response = client.chat.completions.create(
             model=_GENERAL_OPENAI_MODEL,
@@ -177,39 +260,62 @@ def ask():
         )
 
         msg = response.choices[0].message
-        print("#######################################")
-        print(f'mesg: {msg}')
-        print("#######################################")
+    except Exception:
+        app.logger.exception(
+            "Provider=OpenAI stage=search-expression failed request_id=%s",
+            g.request_id)
+        return jsonify({
+            "error": "OpenAI API failed while generating the search expression.",
+            "request_id": g.request_id,
+        }), 502
 
-    except Exception as e:
-        return jsonify({"error": f"Failed to generate search expression: {str(e)}"}), 500
+    app.logger.info(
+        "Provider=OpenAI stage=search-expression completed request_id=%s",
+        g.request_id)
 
     # No tool call → Just reply normally
     if not msg.tool_calls:
+        app.logger.info(
+            "Step=search-expression-no-tool-call request_id=%s", g.request_id)
         return jsonify({"response": msg.content})
 
     tool_call = msg.tool_calls[0]
     func_name = tool_call.function.name
-    args = json.loads(tool_call.function.arguments)
+    try:
+        args = json.loads(tool_call.function.arguments)
+    except (TypeError, json.JSONDecodeError):
+        app.logger.exception(
+            "Invalid tool arguments from assistant request_id=%s", g.request_id)
+        return jsonify({
+            "error": "Assistant returned invalid search instructions.",
+            "request_id": g.request_id,
+        }), 502
 
     search_expr = args.get("search_expr", "")
     max_studies = args.get("max_studies", 10)
 
-    print(f"[ASK] Function: {func_name}")
-    print(f"[ASK] Search expr: {search_expr}")
+    app.logger.info(
+        "Step=tool-call-decoded tool=%s request_id=%s",
+        func_name,
+        g.request_id,
+    )
 
     # ===== STAGE 2: RESOLVE FIELD SET =====
     field_names = resolve_field_set(args.get("fields", "essential"))
+    app.logger.info(
+        "Step=fields-resolved field_count=%d request_id=%s",
+        len(field_names),
+        g.request_id,
+    )
 
     # ===== STAGE 3: CHECK CACHE FOR SUMMARY =====
     job_id = _make_key("query", search_expr, json.dumps(
         sorted(field_names)) or [], _GENERAL_OPENAI_MODEL)
-    print(f"[ASK] Generated job_id: {job_id}")
-
+    app.logger.info("Step=summary-cache-check request_id=%s", g.request_id)
     cached_summary = get_cached_summary(job_id=job_id)
 
     if cached_summary:
-        print("[ASK] ✓ CACHE HIT: summary found")
+        app.logger.info("Step=summary-cache-hit request_id=%s", g.request_id)
         return jsonify({
             "job_id": job_id,
             "status": "done",
@@ -219,17 +325,26 @@ def ask():
             "message": "Summarization completed.",
             "updated_at": str(datetime.now(timezone.utc))
         })
+    app.logger.info("Step=summary-cache-miss request_id=%s", g.request_id)
 
     # ===== STAGE 4: CHECK CACHE FOR RAW RESULTS =====
+    app.logger.info("Step=raw-results-cache-check request_id=%s", g.request_id)
     cached_raw = get_cached_raw(job_id, max_studies)
 
     if cached_raw:
-        print(
-            f"[ASK] ✓ CACHE HIT: raw results found ({len(cached_raw)} studies)")
+        app.logger.info(
+            "Step=raw-results-cache-hit count=%d request_id=%s",
+            len(cached_raw),
+            g.request_id,
+        )
         result = cached_raw
     else:
-        # ===== STAGE 5: FETCH FROM API =====
-        print("[ASK] CACHE MISS: fetching from API...")
+        app.logger.info("Step=raw-results-cache-miss request_id=%s",
+                        g.request_id)
+        # ===== STAGE 5: FETCH FROM CLINICALTRIALS.GOV =====
+        app.logger.info(
+            "Provider=ClinicalTrials.gov stage=trial-retrieval request_id=%s",
+            g.request_id)
         try:
             if func_name == "run_full_studies":
                 result = run_full_studies(search_expr, max_studies=max_studies)
@@ -245,14 +360,26 @@ def ask():
 
             # Cache the raw results and return the hashed key
             set_cached_raw(job_id, max_studies, result)
-            print(f"[ASK] ✓ Fetched {len(result)} studies and cached")
-        except Exception as e:
-            print(f"[ASK] ✗ Fetch failed: {e}")
-            return jsonify({"error": f"Failed to fetch studies: {str(e)}"}), 500
+            app.logger.info(
+                "Step=clinicaltrials-results-cached count=%d request_id=%s",
+                len(result),
+                g.request_id,
+            )
+        except Exception:
+            app.logger.exception(
+                "Provider=ClinicalTrials.gov stage=trial-retrieval failed "
+                "request_id=%s", g.request_id)
+            return jsonify({
+                "error": "ClinicalTrials.gov failed while retrieving trial records.",
+                "request_id": g.request_id,
+            }), 502
 
-    print(f"[ASK] ✓ Fetched result {str(result)[:80]} ")
+    app.logger.info(
+        "Provider=ClinicalTrials.gov stage=trial-retrieval completed "
+        "count=%d request_id=%s", len(result), g.request_id)
 
     if not result:
+        app.logger.info("Step=no-trials-matched request_id=%s", g.request_id)
         return jsonify({
             "response": "No studies matched the criteria.",
             "raw_data": [],
@@ -260,19 +387,30 @@ def ask():
         })
 
     # ===== STAGE 6: PREPROCESS WITH FIELD NORMALIZATION =====
+    app.logger.info("Step=trial-preprocessing-started count=%d request_id=%s",
+                    len(result), g.request_id)
     # Normalize field names from CSV (snake_case) to API format (PascalCase)
     result_normalized = [normalize_field_names(trial) for trial in result]
     result_shrunken = shrink_trials(
         result_normalized, field_names, normalize=False)
     pages = (len(result_shrunken) + _CHUNK_SIZE - 1) // _CHUNK_SIZE
-    print(
-        f"[ASK] ✓ Normalized {len(result)} studies, shrunk to {len(result_shrunken)} with requested fields, total pages: {pages}")
+    app.logger.info(
+        "Step=trial-preprocessing-completed count=%d prepared=%d pages=%d "
+        "request_id=%s",
+        len(result),
+        len(result_shrunken),
+        pages,
+        g.request_id,
+    )
 
     # ===== STAGE 7: DECIDE INLINE VS BACKGROUND =====
     if len(result) > 5 and CELERY_AVAILABLE:
 
         # Enqueue background job and return job_id
-        print(f"[ASK] Enqueueing chunked pipeline job...")
+        app.logger.info("Step=summary-mode mode=background request_id=%s",
+                        g.request_id)
+        app.logger.info("Step=background-job-enqueue-started request_id=%s",
+                        g.request_id)
         try:
             job = orchestrate_task(
                 job_id=job_id,
@@ -289,7 +427,11 @@ def ask():
                 total_chunks=pages
             )
 
-            print(f"[ASK] ✓ Job  {job_id} enqueued: an status initialized...")
+            app.logger.info(
+                "Step=background-job-enqueued job_id=%s request_id=%s",
+                job_id,
+                g.request_id,
+            )
             return jsonify({
                 "job_id": job_id,
                 "status": "created",
@@ -297,12 +439,20 @@ def ask():
                 "total_chunks": pages,
                 "message": f"Summarizing {len(result)} studies in background ..."
             })
-        except Exception as e:
-            print(
-                f"[ASK] ✗ Failed to enqueue job: {e}. Falling back to inline.")
+        except Exception:
+            app.logger.exception(
+                "Step=background-job-enqueue-failed; falling back to inline "
+                "summary request_id=%s",
+                g.request_id,
+            )
 
     # ===== STAGE 8: INLINE SUMMARIZATION =====
-    print(f"[ASK]  Inline summarization (small dataset)...")
+    if len(result) <= 5 or not CELERY_AVAILABLE:
+        app.logger.info("Step=summary-mode mode=inline request_id=%s",
+                        g.request_id)
+    app.logger.info(
+        "Provider=OpenAI stage=trial-summarization request_id=%s",
+        g.request_id)
     try:
         summary = summarize_studies_json(
             query=search_expr,
@@ -319,8 +469,9 @@ def ask():
             total_chunks=pages,
         )
 
-        print(
-            f"[ASK] ✓ Summary generated and cached {str(summary)[:100]}...")
+        app.logger.info(
+            "Provider=OpenAI stage=trial-summarization completed request_id=%s",
+            g.request_id)
 
         return jsonify({
             "job_id": job_id,
@@ -332,30 +483,26 @@ def ask():
             "updated_at": str(datetime.now(timezone.utc))
         })
 
-    except Exception as e:
-        print(f"[ASK] ✗ Summarization failed: {e}")
-        summary = f"Could not summarize: {str(e)}"
+    except Exception:
+        app.logger.exception(
+            "Provider=OpenAI stage=trial-summarization failed request_id=%s",
+            g.request_id)
         return jsonify({
-            "job_id": job_id,
-            "status": "error",
-            "message": f"Summarization failed: {str(e)}"}), 500
-
-
-@app.get("/app_status")
-def status():
-    return jsonify({"status": "active!!!"})
+            "error": "OpenAI API failed while summarizing the trial records.",
+            "request_id": g.request_id,
+        }), 502
 
 
 @app.get("/job_status")
 def job_status():
     '''{"completed_chunks":[2,3,4],"job_id":"query:9d1024c333276f46","progress_pct":75,"status":"processing","total_chunks":4,"updated_at":"2025-12-29 14:04:40.612075+00:00"}
     '''
-    job_id = request.args.get("job_id").strip()
+    job_id = (request.args.get("job_id") or "").strip()
     if not job_id:
         return jsonify({"error": "Missing Job_id parameter"}), 400
 
     job_info = get_job_status(job_id)
-    print(f"[job status]: {str(job_info)[:200]}")
+    app.logger.debug("Read job status job_id=%s", job_id)
 
     if not job_info:
         return jsonify({"status": "not_found", "job_id": job_id}), 404
@@ -413,4 +560,4 @@ def cache_inspect():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, port=5050)
