@@ -58,18 +58,17 @@ if CELERY_AVAILABLE:
         print("✓ Celery task queue initialized (async mode)")
     except Exception as e:
         print(f"⚠️  Celery broker connection failed: {e}")
-        print("   Async tasks disabled. Install Redis for async support.")
+        print(" Async tasks disabled. Install Redis for async support.")
         celery_app = None
 
 
 # ===== CELERY TASK =====
-
 if CELERY_AVAILABLE and celery_app:
 
     @celery_app.task(bind=True, name="core.tasks.summarize_chunk")
     def summarize_chunk(
         self, job_id: str, chunk_index: int, chunk_data: List[Dict[str, Any]],
-        query: str, total_chunks: int, model: str = "gpt-4.1-mini"
+        query: str, total_chunks: int, model: str | None = None
     ) -> Dict[str, Any]:
 
         logger.info(
@@ -77,7 +76,7 @@ if CELERY_AVAILABLE and celery_app:
 
         try:
             logger.info(
-                "Provider=OpenAI stage=chunk-summarization job_id=%s chunk=%d",
+                "Provider=LLM stage=chunk-summarization job_id=%s chunk=%d",
                 job_id,
                 chunk_index,
             )
@@ -87,7 +86,7 @@ if CELERY_AVAILABLE and celery_app:
                 )
             except Exception:
                 logger.exception(
-                    "Provider=OpenAI stage=chunk-summarization failed "
+                    "Provider=LLM stage=chunk-summarization failed "
                     "job_id=%s chunk=%d",
                     job_id,
                     chunk_index,
@@ -104,7 +103,7 @@ if CELERY_AVAILABLE and celery_app:
                 }
 
             logger.info(
-                "Provider=OpenAI stage=chunk-summarization completed "
+                "Provider=LLM stage=chunk-summarization completed "
                 "job_id=%s chunk=%d",
                 job_id,
                 chunk_index,
@@ -149,7 +148,7 @@ if CELERY_AVAILABLE and celery_app:
             }
 
     @celery_app.task(name="core.tasks.aggregate_chunks")
-    def aggregate_chunks(results, *, job_id: str, total_chunks: int, query: str, model: str = "gpt-4.1-mini") -> Dict[str, Any]:
+    def aggregate_chunks(results, *, job_id: str, total_chunks: int, query: str, model: str | None = None) -> Dict[str, Any]:
         """
          Aggregate all chunk summaries into a final summary.
 
@@ -251,7 +250,7 @@ if CELERY_AVAILABLE and celery_app:
                     system_prompt=final_sys_prompt)
             except Exception:
                 logger.exception(
-                    "Provider=OpenAI stage=final-aggregation failed job_id=%s",
+                    "Provider=LLM stage=final-aggregation failed job_id=%s",
                     job_id,
                 )
                 raise
@@ -269,7 +268,7 @@ if CELERY_AVAILABLE and celery_app:
                 total_chunks=total_chunks,
             )
             logger.info(
-                "Provider=OpenAI stage=final-aggregation completed job_id=%s "
+                "Provider=LLM stage=final-aggregation completed job_id=%s "
                 "total_chunks=%d",
                 job_id,
                 total_chunks,
@@ -304,8 +303,8 @@ if CELERY_AVAILABLE and celery_app:
         query: str,
         studies: List[Dict[str, Any]],
         chunk_size: int = 5,
-        model_chunk: str = "gpt-4.1-min",
-        model_aggregate: str = "gpt-4.1-mini"
+        model_chunk: str | None = None,
+        model_aggregate: str | None = None
     ) -> str:
         """
         Orchestrate the entire pipeline: chunk → summarize → aggregate.

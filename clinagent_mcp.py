@@ -1,5 +1,4 @@
 from flask import Flask, g, request, jsonify, render_template
-from openai import OpenAI
 from dotenv import load_dotenv
 from datetime import datetime, timezone
 from flask_cors import CORS
@@ -15,16 +14,21 @@ from core.tasks import orchestrate_task, CELERY_AVAILABLE
 from core.cache import (_make_key, get_cached_summary, get_cached_raw, set_cached_raw,
                         set_cached_summary, clear_all_caches, get_job_status, get_final_summary, set_job_status, get_chunk_summary)
 from core.llm import summarize_studies_json
+from core.llm_provider import (
+    configured_model,
+    configured_provider,
+    configured_provider_name,
+    configured_key_variable,
+)
 from core.utils import calculate_chunk_progress_percentage
 
 # clear_all_caches()
 
 load_dotenv()
-_CHUNK_SUMMARIZER_OPENAI_MODEL = os.getenv(
-    "CHUNK_SUMMARIZER_MODEL") or "gpt-3.5-turbo"
-_GENERAL_OPENAI_MODEL = os.getenv("FINAL_SUMMARIZER_MODEL") or "gpt-4.1-mini"
-_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("OPEN_AI_KEY")
-client = OpenAI(api_key=_OPENAI_API_KEY) if _OPENAI_API_KEY else None
+_CHUNK_SUMMARIZER_MODEL = configured_model("CHUNK_SUMMARIZER_MODEL")
+_GENERAL_MODEL = configured_model("FINAL_SUMMARIZER_MODEL")
+_LLM_PROVIDER_NAME = configured_provider_name()
+_LLM_PROVIDER = configured_provider()
 _CHUNK_SIZE = int(os.getenv("CHUNK_SIZE")) or 5
 _NO_CHUNK_AI_PROMPT = _CHUNK_MODEL_PROMPT = ("""
 You are a clinical research  summarizer.
@@ -197,20 +201,24 @@ def ask():
         }), 400
 
     app.logger.info("Step=request-validated request_id=%s", g.request_id)
-    if client is None:
-        app.logger.error("OpenAI API key is not configured request_id=%s",
+    if _LLM_PROVIDER is None:
+        app.logger.error("%s API key is not configured request_id=%s",
+                         _LLM_PROVIDER_NAME,
                          g.request_id)
         return jsonify({
-            "error": "OpenAI API key is not configured.",
+            "error": f"{_LLM_PROVIDER_NAME} API key is not configured. "
+                     f"Set {configured_key_variable()}.",
             "request_id": g.request_id,
         }), 503
 
     # ===== STAGE 1: GENERATE SEARCH EXPRESSION =====
     app.logger.info(
-        "Provider=OpenAI stage=search-expression request_id=%s", g.request_id)
+        "Provider=%s stage=search-expression request_id=%s",
+        _LLM_PROVIDER_NAME,
+        g.request_id,
+    )
     try:
-        response = client.chat.completions.create(
-            model=_GENERAL_OPENAI_MODEL,
+        response = _LLM_PROVIDER.complete_with_tools(
             messages=[
                 {
                     "role": "system",
@@ -255,22 +263,24 @@ def ask():
                 },
                 {"role": "user", "content": user_message}
             ],
+            model=_GENERAL_MODEL,
             tools=TOOLS,
             tool_choice="required"
         )
-
-        msg = response.choices[0].message
+        msg = response
     except Exception:
         app.logger.exception(
-            "Provider=OpenAI stage=search-expression failed request_id=%s",
+            "Provider=%s stage=search-expression failed request_id=%s",
+            _LLM_PROVIDER_NAME,
             g.request_id)
         return jsonify({
-            "error": "OpenAI API failed while generating the search expression.",
+            "error": f"{_LLM_PROVIDER_NAME} failed while generating the search expression.",
             "request_id": g.request_id,
         }), 502
 
     app.logger.info(
-        "Provider=OpenAI stage=search-expression completed request_id=%s",
+        "Provider=%s stage=search-expression completed request_id=%s",
+        _LLM_PROVIDER_NAME,
         g.request_id)
 
     # No tool call → Just reply normally
@@ -280,9 +290,9 @@ def ask():
         return jsonify({"response": msg.content})
 
     tool_call = msg.tool_calls[0]
-    func_name = tool_call.function.name
+    func_name = tool_call.name
     try:
-        args = json.loads(tool_call.function.arguments)
+        args = json.loads(tool_call.arguments)
     except (TypeError, json.JSONDecodeError):
         app.logger.exception(
             "Invalid tool arguments from assistant request_id=%s", g.request_id)
@@ -310,7 +320,7 @@ def ask():
 
     # ===== STAGE 3: CHECK CACHE FOR SUMMARY =====
     job_id = _make_key("query", search_expr, json.dumps(
-        sorted(field_names)) or [], _GENERAL_OPENAI_MODEL)
+        sorted(field_names)) or [], _LLM_PROVIDER_NAME, _GENERAL_MODEL)
     app.logger.info("Step=summary-cache-check request_id=%s", g.request_id)
     cached_summary = get_cached_summary(job_id=job_id)
 
@@ -417,8 +427,8 @@ def ask():
                 query=search_expr,
                 studies=result_shrunken,
                 chunk_size=_CHUNK_SIZE,
-                model_chunk=_CHUNK_SUMMARIZER_OPENAI_MODEL,
-                model_aggregate=_GENERAL_OPENAI_MODEL
+                model_chunk=_CHUNK_SUMMARIZER_MODEL,
+                model_aggregate=_GENERAL_MODEL
             )
 
             set_job_status(
@@ -451,13 +461,14 @@ def ask():
         app.logger.info("Step=summary-mode mode=inline request_id=%s",
                         g.request_id)
     app.logger.info(
-        "Provider=OpenAI stage=trial-summarization request_id=%s",
+        "Provider=%s stage=trial-summarization request_id=%s",
+        _LLM_PROVIDER_NAME,
         g.request_id)
     try:
         summary = summarize_studies_json(
             query=search_expr,
             studies=result_shrunken,
-            model=_GENERAL_OPENAI_MODEL,
+            model=_GENERAL_MODEL,
             system_prompt=_NO_CHUNK_AI_PROMPT
         )
 
@@ -470,7 +481,8 @@ def ask():
         )
 
         app.logger.info(
-            "Provider=OpenAI stage=trial-summarization completed request_id=%s",
+            "Provider=%s stage=trial-summarization completed request_id=%s",
+            _LLM_PROVIDER_NAME,
             g.request_id)
 
         return jsonify({
@@ -485,10 +497,11 @@ def ask():
 
     except Exception:
         app.logger.exception(
-            "Provider=OpenAI stage=trial-summarization failed request_id=%s",
+            "Provider=%s stage=trial-summarization failed request_id=%s",
+            _LLM_PROVIDER_NAME,
             g.request_id)
         return jsonify({
-            "error": "OpenAI API failed while summarizing the trial records.",
+            "error": f"{_LLM_PROVIDER_NAME} failed while summarizing the trial records.",
             "request_id": g.request_id,
         }), 502
 

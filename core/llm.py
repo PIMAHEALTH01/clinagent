@@ -1,21 +1,9 @@
 from __future__ import annotations
 
-import os
 from typing import List, Dict, Any
 import json
 
-from dotenv import load_dotenv
-from openai import OpenAI
-
-# Load .env if present
-load_dotenv()
-
-# Prefer OPENAI_API_KEY; fallback to OPEN_AI_KEY
-_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("OPEN_AI_KEY")
-_client = OpenAI(api_key=_API_KEY) if _API_KEY else None
-_CHUNK_SUMMARIZER_OPENAI_MODEL = os.getenv(
-    "CHUNK_SUMMARIZER_MODEL") or "gpt-3.5-turbo"
-_GENERAL_OPENAI_MODEL = os.getenv("FINAL_SUMMARIZER_MODEL") or "gpt-4.1-mini"
+from .llm_provider import LLMProvider, configured_provider
 _CHUNK_MODEL_PROMPT = ("""
 You are a clinical research chunk summarizer.
 
@@ -66,9 +54,10 @@ Below is the chunk of trial data to summarize.
 def summarize_studies_json(
     query: str,
     studies: List[Dict[str, Any]],
-    model: str = "gpt-4.1-mini",
+    model: str | None = None,
     max_tokens: int = 500,
-    system_prompt: str = _CHUNK_MODEL_PROMPT
+    system_prompt: str = _CHUNK_MODEL_PROMPT,
+    provider: LLMProvider | None = None,
 ) -> str:
     """
     Summarize studies using JSON input instead of raw markdown.
@@ -85,12 +74,11 @@ def summarize_studies_json(
     Returns:
         Markdown summary string
     """
-    if not _client:
-        raise RuntimeError(
-            "OpenAI API key is not configured. Set OPENAI_API_KEY and retry.")
+    provider = provider if provider is not None else configured_provider()
+    if provider is None:
+        raise RuntimeError("LLM provider is not configured. Set its API key and retry.")
 
-    completion = _client.chat.completions.create(
-        model=model,
+    return provider.complete(
         messages=[
             {"role": "system", "content": system_prompt},
             {
@@ -102,13 +90,12 @@ def summarize_studies_json(
                 }, indent=2)
             }
         ],
-        # max_tokens=max_tokens,
+        model=model,
         temperature=0.4,
     )
-    return completion.choices[0].message.content.strip()
 
 
-def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str = "gpt-4.1-mini", temperature: float = 0.4) -> str:
+def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str | None = None, temperature: float = 0.4) -> str:
     """Legacy wrapper — delegates to summarize_studies_json."""
     return summarize_studies_json(
         query=query,
@@ -118,14 +105,20 @@ def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str = "gpt
     )
 
 
-def refine_query(user_query: str, *, model: str = "gpt-4.1-mini", temperature: float = 0.0) -> Dict[str, Any]:
+def refine_query(
+    user_query: str,
+    *,
+    model: str | None = None,
+    temperature: float = 0.0,
+    provider: LLMProvider | None = None,
+) -> Dict[str, Any]:
     """Use the LLM to rewrite the user's query into a better API search term and optional filters.
 
     Returns dict: {"refined_query": str, "filters": {"phase": str, "status": str, "condition": str}}
     Falls back to simple heuristics if API key is not set.
     """
-    # Fallback if no client
-    if not _client:
+    provider = provider if provider is not None else configured_provider()
+    if provider is None:
         try:
             # Lazy import to avoid circulars at import time
             from .clinicaltrials import extract_from_sentence  # type: ignore
@@ -152,16 +145,15 @@ def refine_query(user_query: str, *, model: str = "gpt-4.1-mini", temperature: f
     - Only return JSON.
     """
 
-    completion = _client.chat.completions.create(
-        model=model,
+    content = provider.complete(
         messages=[
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
+        model=model,
         temperature=temperature,
     )
 
-    content = completion.choices[0].message.content.strip()
     try:
         data = json.loads(content)
         refined = str(data.get("refined_query") or user_query).strip()

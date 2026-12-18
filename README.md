@@ -60,7 +60,7 @@ Final Unified Summary
 - **Flask** – API server
 - **Redis** – caching & job state
 - **ClinicalTrials.gov v2 API** – data source
-- **OpenAI API** – LLM orchestration
+- **LLM provider** – OpenRouter by default; OpenAI can be selected in configuration
 
 ### LLM Roles
 
@@ -105,7 +105,7 @@ Final Unified Summary
 
 - Python **3.10+**
 - Redis **6+**
-- OpenAI API Key
+- OpenRouter API key (or OpenAI API key when using the OpenAI provider)
 
 ---
 
@@ -119,13 +119,24 @@ pip install -r requirements.txt
 
 ### 3️⃣ Environment Variables
 
-Create a `.env` file:
+Copy `.env.example` to `.env` and add your OpenRouter key:
 
 ```env
-OPENAI_API_KEY=sk-xxxx
+LLM_PROVIDER=openrouter
+OPENROUTER_API_KEY=your-openrouter-key
+OPENROUTER_MODEL=openai/gpt-4o-mini
 REDIS_URL=redis://localhost:6379/0
 FLASK_ENV=development
 ```
+
+The query parser, inline summarizer, and Celery workers all use this provider
+configuration. To switch to OpenAI, set `LLM_PROVIDER=openai` and configure
+`OPENAI_API_KEY`; `OPENAI_MODEL` defaults to `gpt-4.1-mini`. Optional
+`FINAL_SUMMARIZER_MODEL` and `CHUNK_SUMMARIZER_MODEL` values override the model
+per stage. Under OpenRouter, unqualified legacy model names are treated as
+OpenAI model IDs; use `provider/model` to select a different OpenRouter provider.
+The selected model must support tool/function calling for query parsing.
+Do not commit `.env` or send patient-identifiable information to an LLM.
 
 ---
 
@@ -140,13 +151,13 @@ redis-server
 ### 5️⃣ Run the App
 
 ```bash
-python app.py
+python clinagent_mcp.py
 ```
 
-Server runs on:
+The server runs on:
 
 ```
-http://127.0.0.1:5000
+http://127.0.0.1:5050
 ```
 
 ---
