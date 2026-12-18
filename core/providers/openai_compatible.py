@@ -8,7 +8,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
 
 

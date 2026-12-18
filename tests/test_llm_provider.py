@@ -27,6 +27,7 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(settings.provider, "openrouter")
         self.assertEqual(settings.api_key, "router-key")
         self.assertEqual(settings.model_for(), DEFAULT_OPENROUTER_MODEL)
+        self.assertEqual(DEFAULT_OPENROUTER_MODEL, "openrouter/free")
         self.assertEqual(settings.base_url, OPENROUTER_BASE_URL)
         self.assertNotIn("router-key", repr(settings))
 

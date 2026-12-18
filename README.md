@@ -124,7 +124,7 @@ Copy `.env.example` to `.env` and add your OpenRouter key:
 ```env
 LLM_PROVIDER=openrouter
 OPENROUTER_API_KEY=your-openrouter-key
-OPENROUTER_MODEL=openai/gpt-4o-mini
+OPENROUTER_MODEL=openrouter/free
 REDIS_URL=redis://localhost:6379/0
 FLASK_ENV=development
 ```
@@ -135,7 +135,10 @@ configuration. To switch to OpenAI, set `LLM_PROVIDER=openai` and configure
 `FINAL_SUMMARIZER_MODEL` and `CHUNK_SUMMARIZER_MODEL` values override the model
 per stage. Under OpenRouter, unqualified legacy model names are treated as
 OpenAI model IDs; use `provider/model` to select a different OpenRouter provider.
-The selected model must support tool/function calling for query parsing.
+`openrouter/free` lets OpenRouter choose an available free model for each
+request. Stage-specific model overrides take precedence, so set them to
+`openrouter/free` too (or remove them) to use the free router throughout. The
+selected model must support tool/function calling for query parsing.
 Do not commit `.env` or send patient-identifiable information to an LLM.
 
 ---
