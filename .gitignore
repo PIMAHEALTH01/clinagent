@@ -11,6 +11,7 @@ dist/
 .build/
 .venv/
 venv/
+myenv/
 .env
 .ipynb_checkpoints/
 .mypy_cache/
@@ -18,3 +19,4 @@ venv/
 .cache/
 node_modules/
 guides/
+celery.log

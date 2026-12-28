@@ -1,62 +1,130 @@
 from __future__ import annotations
 
-import os
 from typing import List, Dict, Any
 import json
 
-from dotenv import load_dotenv
-from openai import OpenAI
+from .llm_provider import LLMProvider, configured_provider
+_CHUNK_MODEL_PROMPT = ("""
+You are a clinical research chunk summarizer.
 
-# Load .env if present
-load_dotenv()
+You are given a PARTIAL SET of clinical trial records (a chunk).
+Summarize ONLY what appears in this chunk.
+Do NOT assume the existence of other studies.
 
-# Prefer OPENAI_API_KEY; fallback to OPEN_AI_KEY
-_API_KEY = os.getenv("OPENAI_API_KEY") or os.getenv("OPEN_AI_KEY")
-_client = OpenAI(api_key=_API_KEY) if _API_KEY else None
+──────────────── OUTPUT RULES ────────────────
+• Format: Markdown only
+• Facts only — never infer or hallucinate
+• Omit missing or empty fields
+• Do NOT reference “other chunks” or “overall results”
+• Each trial must be independently understandable
+
+──────────────── STRUCTURE ────────────────
+1. Chunk Summary (1 sentence)
+2. Trials in This Chunk
+
+──────────────── TRIAL FORMAT ────────────────
+Include a trial ONLY if at least one meaningful field exists.
+
+For each trial, include ONLY available fields:
+• **NCTId**  
+  Format: NCTId (link format: [NCTxxxxx](https://clinicaltrials.gov/study/NCTxxxxx))\n"
+• **Title**
+• **Condition(s)**
+• **Phase**
+• **Study Type**
+• **Interventions**
+• **Overall Status**
+• **Start Date**
+
+──────────────── FORMATTING ────────────────
+• Use bullet points
+• Max 4–6 lines per trial
+• Bold Phase, Status, Interventions
+• No emojis, no commentary
+
+──────────────── EDGE CASES ────────────────
+• Empty chunk → return: “No studies in this page.”
+
+──────────────── INPUT ────────────────
+Below is the chunk of trial data to summarize.
+
+""")
 
 
-def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str = "gpt-4o-mini", temperature: float = 0.4) -> str:
-    if not _client:
-        return "OpenAI API key not configured. Set OPENAI_API_KEY and retry."
-    if not trials:
-        return "No studies found."
-
-    trial_text = "\n".join([
-        f"- {t['title']} (Phase: {t['phase']}, Status: {t['status']}, Condition: {t['condition']})"
-        for t in trials
-    ])
-    prompt = f"""
-    You are a biomedical research assistant.
-    Summarize these clinical trials for a professional audience.
-    Focus on key patterns (e.g., phases, conditions, and statuses).
-
-    User query: {query}
-
-    Trials:
-    {trial_text}
+def summarize_studies_json(
+    query: str,
+    studies: List[Dict[str, Any]],
+    model: str | None = None,
+    max_tokens: int = 500,
+    system_prompt: str = _CHUNK_MODEL_PROMPT,
+    provider: LLMProvider | None = None,
+) -> str:
     """
+    Summarize studies using JSON input instead of raw markdown.
 
-    completion = _client.chat.completions.create(
+    This is more efficient and allows better model reasoning.
+
+    Args:
+        query: user's original query / search expression
+        studies: list of study dicts (already preprocessed)
+        model: which model to use
+        max_tokens: max tokens for response
+        system_prompt: override default system prompt
+
+    Returns:
+        Markdown summary string
+    """
+    provider = provider if provider is not None else configured_provider()
+    if provider is None:
+        raise RuntimeError("LLM provider is not configured. Set its API key and retry.")
+
+    return provider.complete(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps({
+                    "user query": query,
+                    "num_studies": len(studies),
+                    "studies": studies
+                }, indent=2)
+            }
+        ],
         model=model,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=temperature,
+        temperature=0.4,
     )
-    return completion.choices[0].message.content.strip()
 
 
-def refine_query(user_query: str, *, model: str = "gpt-4o-mini", temperature: float = 0.0) -> Dict[str, Any]:
+def llm_summarize(trials: List[Dict[str, Any]], query: str, *, model: str | None = None, temperature: float = 0.4) -> str:
+    """Legacy wrapper — delegates to summarize_studies_json."""
+    return summarize_studies_json(
+        query=query,
+        studies=trials,
+        model=model,
+        max_tokens=800
+    )
+
+
+def refine_query(
+    user_query: str,
+    *,
+    model: str | None = None,
+    temperature: float = 0.0,
+    provider: LLMProvider | None = None,
+) -> Dict[str, Any]:
     """Use the LLM to rewrite the user's query into a better API search term and optional filters.
 
     Returns dict: {"refined_query": str, "filters": {"phase": str, "status": str, "condition": str}}
     Falls back to simple heuristics if API key is not set.
     """
-    # Fallback if no client
-    if not _client:
+    provider = provider if provider is not None else configured_provider()
+    if provider is None:
         try:
             # Lazy import to avoid circulars at import time
             from .clinicaltrials import extract_from_sentence  # type: ignore
         except Exception:
             return {"refined_query": user_query, "filters": {}}
+
         filters = extract_from_sentence(user_query)
         # refined query: remove phase/status words and keep core condition keywords
         refined = user_query
@@ -77,15 +145,15 @@ def refine_query(user_query: str, *, model: str = "gpt-4o-mini", temperature: fl
     - Only return JSON.
     """
 
-    completion = _client.chat.completions.create(
-        model=model,
+    content = provider.complete(
         messages=[
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
+        model=model,
         temperature=temperature,
     )
-    content = completion.choices[0].message.content.strip()
+
     try:
         data = json.loads(content)
         refined = str(data.get("refined_query") or user_query).strip()
