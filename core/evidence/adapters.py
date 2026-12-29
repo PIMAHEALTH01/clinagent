@@ -11,6 +11,18 @@ from core.providers.openai_compatible import LLMError
 class ModelCallError(RuntimeError):
     """Sanitized provider failure safe to record with a research run."""
 
+    def __init__(self, message, *, trace=()):
+        super().__init__(message)
+        self.trace = list(trace)
+
+
+class ModelResponse(dict):
+    """Validated dict output with a per-call trace."""
+
+    def __init__(self, data, trace):
+        super().__init__(data)
+        self.trace = list(trace)
+
 
 class JSONModel(Protocol):
     model: str
@@ -115,22 +127,38 @@ class ClinicalTrialsRegistry:
         return Retrieval(records,queries,truncated,total,tuple(dict.fromkeys(errors)))
 
 class ProviderJSONModel:
-    """Adapt the repository's existing LLM provider to the JSON model port."""
-    def __init__(self, provider, model: str, max_tokens: int):
+    """Adapt the configured provider; fallback is explicit, never paid by default."""
+
+    def __init__(self, provider, model: str, max_tokens: int, *, fallback_model: str | None = None):
         self.provider, self.model, self.max_tokens = provider, model, max_tokens
+        self.fallback_model = fallback_model if fallback_model != model else None
 
     def complete(self, system: str, payload: dict) -> dict:
-        try:
-            content = self.provider.complete_json(
-                [{"role": "system", "content": system},
-                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
-                model=self.model, max_tokens=self.max_tokens,
-            )
-        except LLMError as exc:
-            raise ModelCallError(str(exc)) from None
-        except Exception as exc:
-            raise ModelCallError(
-                f"Provider call failed ({type(exc).__name__}).") from None
-        if not isinstance(content, dict):
-            raise ValueError("Model output is not a JSON object")
-        return content
+        if self.provider is None:
+            raise ModelCallError("No language model API key configured. Configure the selected provider for complex research questions.")
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
+        ]
+        trace = []
+        models = [self.model] + ([self.fallback_model] if self.fallback_model else [])
+        for i, model in enumerate(models):
+            try:
+                content = self.provider.complete_json(messages, model=model, max_tokens=self.max_tokens)
+            except LLMError as exc:
+                trace.append({"requested_model": model, "outcome": "error",
+                              "status_code": exc.status_code, "attempts": exc.attempts})
+                if i == 0 and self.fallback_model and exc.retryable:
+                    continue
+                raise ModelCallError(str(exc), trace=trace) from None
+            except Exception as exc:
+                trace.append({"requested_model": model, "outcome": "error"})
+                raise ModelCallError(f"Provider call failed ({type(exc).__name__}).", trace=trace) from None
+            if not isinstance(content, dict):
+                raise ValueError("Model output is not a JSON object")
+            trace.append({"requested_model": model,
+                          "effective_model": getattr(content, "model_used", None) or model,
+                          "outcome": "success",
+                          "attempts": getattr(content, "attempts", 1)})
+            return ModelResponse(content, trace)
+        raise AssertionError("Unreachable fallback state")

@@ -2,12 +2,18 @@
 
 The default chat uses POST /research/chat for the evidence pipeline:
 intent → at most two clarification probes → full ClinicalTrials.gov records →
-constraint verification → persisted report and audit. Use **final result** or
+constraint verification → immediate trial preview and persisted report and audit. Use **final result** or
 **show audit** in chat to retrieve the saved answer without another LLM or registry call.
 
 See [Evidence pipeline: audit, architecture, configuration, API and testing](docs/evidence-pipeline.md).
 The evidence app uses the existing OpenRouter/OpenAI configuration and a local
 SQLite research store; Redis/Celery are not needed for evidence execution.
+Simple searches such as **Find clinical trials for acanthamoeba keratitis.** use a deterministic
+condition lookup and verify registry condition and study-type fields directly; no LLM key or tokens are required.
+Complex questions still use the structured planner and verifier. OpenRouter free-router HTTP 429 responses
+retry at most once for a short delay and support optional explicit fallback model settings.
+Fallback models may incur charges and are disabled by default.
+With the server running, verify the live registry workflow with `python scripts/smoke_condition_lookup.py`.
 Run python clinagent_mcp.py as before. The original POST /ask route and its
 legacy documentation below remain unchanged. Do not enter patient-identifiable data.
 

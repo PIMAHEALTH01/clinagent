@@ -109,6 +109,44 @@ def _explicit_chemo_exclusion(record,label,evidence):
             return False
     return True
 
+
+def assess_literal_condition(record: dict, plan: SearchPlan) -> TrialAssessment:
+    """Verify a literal condition lookup directly against registry fields."""
+    protocol = record.get("protocolSection") or {}
+    conditions = (protocol.get("conditionsModule") or {}).get("conditions") or []
+    if not isinstance(conditions, list):
+        conditions = []
+    normalized = " ".join(plan.condition.casefold().split())
+    matching = tuple(
+        Evidence(f"protocolSection.conditionsModule.conditions[{i}]", name)
+        for i, name in enumerate(conditions)
+        if isinstance(name, str) and " ".join(name.casefold().split()) == normalized
+    )
+    if matching:
+        condition = Finding("C1", "supported", "The exact condition name is explicitly listed.", matching)
+    else:
+        context = tuple(
+            Evidence(f"protocolSection.conditionsModule.conditions[{i}]", name)
+            for i, name in enumerate(conditions[:12]) if isinstance(name, str)
+        )
+        condition = Finding("C1", "unknown", "No exact condition-name match; possible synonyms require review.", context)
+
+    kind = (protocol.get("designModule") or {}).get("studyType")
+    path = "protocolSection.designModule.studyType"
+    if kind == "INTERVENTIONAL":
+        design = Finding("C2", "supported", "The registry classifies this as an interventional study.", (Evidence(path, kind),))
+    elif kind in ("OBSERVATIONAL", "EXPANDED_ACCESS"):
+        design = Finding("C2", "contradicted", "Not an interventional clinical trial.", (Evidence(path, kind),))
+    else:
+        design = Finding("C2", "unknown", "Study type could not be established.", ())
+
+    findings = (condition, design)
+    states = {finding.status for finding in findings}
+    classification = ("excluded_by_record" if "contradicted" in states else
+                      "record_supported" if states == {"supported"} else "needs_review")
+    return TrialAssessment(get_nct(record), get_title(record), classification, findings)
+
+
 def deterministic_finding(record, criterion):
     """Only apply narrow, explicit registry predicates; do not infer absent data."""
     if criterion.predicate != "therapeutic_study":

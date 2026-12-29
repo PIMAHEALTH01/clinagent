@@ -129,6 +129,9 @@ Use Python 3.10+ (3.12 recommended), install existing dependencies and copy .env
 to .env. Configure LLM_PROVIDER=openrouter, OPENROUTER_API_KEY and a JSON-object-capable
 OPENROUTER_MODEL (or use existing OpenAI configuration). Both stage models inherit the
 provider; optional EVIDENCE_PLAN_MODEL and EVIDENCE_VERIFY_MODEL override them.
+No key is required for unqualified literal condition searches, but complex questions need a configured provider.
+Optional EVIDENCE_PLAN_FALLBACK_MODEL and EVIDENCE_VERIFY_FALLBACK_MODEL select alternate models only on
+retryable transport errors; fallback is disabled by default and may incur charges.
 Launch python clinagent_mcp.py, browse http://127.0.0.1:5050.
 The evidence path uses native SQLite and a two-job local executor, not Celery or Redis;
 legacy routes still import existing dependencies.
@@ -137,7 +140,7 @@ legacy routes still import existing dependencies.
 | --------------------------- | ------------------------------: |
 | EVIDENCE_MAX_CANDIDATES     |                    60 (max 250) |
 | EVIDENCE_BATCH_SIZE         |                               3 |
-| EVIDENCE_VERIFY_WORKERS     |           6, shared across runs |
+| EVIDENCE_VERIFY_WORKERS     |            2 free, otherwise 6 (shared across runs) |
 | EVIDENCE_MAX_CLARIFICATIONS |                               2 |
 | EVIDENCE_TTL_SECONDS        |                           86400 |
 | EVIDENCE_MAX_RUNS           |                              32 |
@@ -180,10 +183,16 @@ The new evidence flow does not use those legacy endpoints.
 
 ## Speed and accountability
 
-A clear question uses one planner call; a probe adds one planner call per received answer.
+A conservative anchored grammar recognizes an unqualified single-condition command before invoking the planner.
+It matches explicit condition names and interventional status directly, excludes explicit observational and
+expanded-access records, and sends qualifiers or missing exact matches through the regular planner or review path.
+A clear complex question uses one planner call; a probe adds one call per received answer.
 Up to 60 candidates by default; one or two initial registry requests plus bounded pagination;
-deterministic exclusions avoid model work; up to three trials per verifier request with six
-concurrent workers. Schema-invalid planner output is retried once, and token-limited verifier
+deterministic exclusions avoid model work; up to three trials per verifier request with at most two
+concurrent workers for a free verifier. Evidence JSON requests disable hidden SDK retries and allow at most
+one short retry. Per-model process-local cooldowns suppress repeated requests during an indicated 429 wait.
+Explicit fallback models have their own bounded retry budget.
+Schema-invalid planner output is retried once, and token-limited verifier
 batches are retried as smaller batches. No aggregation model call. An unrecoverable batch
 failure is marked unknown. A candidate cap, registry/verification error or unknown verdict
 produces a partial result. Counts are
@@ -191,6 +200,8 @@ sample counts, not a claim of exhaustive search. The full record is retained alt
 evidence excerpts may be truncated; truncated excerpts cannot establish positive claims.
 A larger candidate cap increases coverage, processing cost and latency.
 
+Terminal status includes a compact preview of supported records. Saved reports and audits preserve source
+records, findings, requested/effective models, and transport attempts. Direct literal lookups record zero provider requests.
 The code records stage times and batch counts, but live P50/P95 latency, cost and clinical
 precision/recall have not yet been benchmarked. See the official
 [ClinicalTrials.gov API migration guide](https://clinicaltrials.gov/data-api/about-api/api-migration)

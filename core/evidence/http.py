@@ -86,7 +86,7 @@ def research_blueprint(service):
         state = service.memory.status(owner(conversation), run_id)
         # Avoid re-sending user question/history/plan during every poll.
         result = {k: state[k] for k in (
-            "run_id", "status", "counts", "clarification", "error") if k in state}
+            "run_id", "status", "counts", "clarification", "error", "preview") if k in state}
         result["progress"] = {
             k: v for k, v in state["progress"].items() if k in ("verified", "total")}
         return jsonify(result)

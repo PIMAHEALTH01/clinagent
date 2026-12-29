@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import os
 import json
+import math
+from threading import Lock
+from time import monotonic, sleep
 from dataclasses import dataclass, field
 from typing import Any
 
 from dotenv import load_dotenv
+
+from .retry import retry_hint
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_OPENROUTER_MODEL = "openrouter/free"
@@ -14,7 +19,24 @@ DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
 
 
 class LLMError(RuntimeError):
-    """An LLM request failed or did not return usable text."""
+    """Sanitized error with machine-readable retry information."""
+
+    def __init__(self, message, *, status_code=None, retry_after=None,
+                 retryable=False, attempts=1):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.retryable = retryable
+        self.attempts = attempts
+
+
+class JSONCompletion(dict):
+    """Dict-compatible parsed output with transport provenance."""
+
+    def __init__(self, data, *, model_used=None, attempts=1):
+        super().__init__(data)
+        self.model_used = model_used
+        self.attempts = attempts
 
 
 @dataclass(frozen=True)
@@ -27,6 +49,8 @@ class ProviderToolCall:
 class ProviderCompletion:
     content: str | None
     tool_calls: list[ProviderToolCall]
+    model_used: str | None = None
+    attempts: int = 1
 
 
 @dataclass(frozen=True)
@@ -89,6 +113,7 @@ class OpenAICompatibleProvider:
             raise LLMError(
                 f"API key not configured. Set {settings.key_variable}."
             )
+        external_client = client is not None
         if client is None:
             from openai import OpenAI
 
@@ -101,6 +126,9 @@ class OpenAICompatibleProvider:
             client = OpenAI(**options)
         self._settings = settings
         self._client = client
+        self._json_client = client if external_client else client.with_options(max_retries=0)
+        self._cooldown_lock = Lock()
+        self._cooldowns = {}
 
     def complete(
         self,
@@ -129,10 +157,10 @@ class OpenAICompatibleProvider:
         try:
             result = json.loads(completion.content or "")
         except (TypeError, ValueError):
-            raise LLMError("Provider returned invalid JSON.") from None
+            raise LLMError("Provider returned invalid JSON.", attempts=completion.attempts) from None
         if not isinstance(result, dict):
-            raise LLMError("Provider returned a non-object JSON response.")
-        return result
+            raise LLMError("Provider returned a non-object JSON response.", attempts=completion.attempts)
+        return JSONCompletion(result, model_used=completion.model_used, attempts=completion.attempts)
 
     def complete_with_tools(
         self,
@@ -178,16 +206,14 @@ class OpenAICompatibleProvider:
         if tools is not None:
             request["tools"] = tools
             request["tool_choice"] = tool_choice
-        try:
-            response = self._client.chat.completions.create(**request)
-        except Exception as exc:
-            status = getattr(exc, "status_code", None)
-            detail = f" (HTTP {status})" if isinstance(status, int) else ""
-            error_type = type(exc).__name__
-            raise LLMError(
-                f"{self._settings.provider} request failed{detail} "
-                f"({error_type})."
-            ) from None
+        if json_mode:
+            response, attempts = self._request_json(request, model_id)
+        else:
+            attempts = 1
+            try:
+                response = self._client.chat.completions.create(**request)
+            except Exception as exc:
+                raise self._safe_error(exc, retry_hint(exc), attempts) from None
 
         choices = getattr(response, "choices", None)
         finish_reason = (
@@ -196,12 +222,14 @@ class OpenAICompatibleProvider:
         if json_mode and finish_reason == "length":
             raise LLMError(
                 "Provider JSON response hit the token limit "
-                f"(finish_reason=length, max_tokens={max_tokens})."
+                f"(finish_reason=length, max_tokens={max_tokens}).",
+                attempts=attempts,
             )
         if json_mode and finish_reason == "content_filter":
             raise LLMError(
                 "Provider blocked the JSON response "
-                "(finish_reason=content_filter)."
+                "(finish_reason=content_filter).",
+                attempts=attempts,
             )
         message = choices[0].message if choices else None
         content = getattr(message, "content", None)
@@ -213,4 +241,47 @@ class OpenAICompatibleProvider:
             )
             for call in raw_tool_calls
         ]
-        return ProviderCompletion(content, tool_calls)
+        actual_model = getattr(response, "model", None)
+        actual_model = actual_model if isinstance(actual_model, str) else model_id
+        return ProviderCompletion(content, tool_calls, actual_model, attempts)
+
+    def _safe_error(self, exc, hint, attempts):
+        status = hint.status_code
+        detail = f" (HTTP {status})" if status is not None else ""
+        message = f"{self._settings.provider} request failed{detail} ({type(exc).__name__})."
+        if status == 429:
+            if hint.delay is not None:
+                message += f" Retry after {math.ceil(hint.delay)} seconds."
+            if not hint.retryable:
+                message += " Request cannot be retried unchanged."
+            message += " Check model availability or account quota."
+        return LLMError(message, status_code=status, retry_after=hint.delay,
+                        retryable=hint.retryable, attempts=attempts)
+
+    def _request_json(self, request, model_id):
+        with self._cooldown_lock:
+            remaining = self._cooldowns.get(model_id, 0.0) - monotonic()
+        if remaining > 0:
+            raise LLMError(
+                f"{self._settings.provider} model is in rate-limit cooldown "
+                f"(HTTP 429). Retry after {math.ceil(remaining)} seconds.",
+                status_code=429, retry_after=remaining, retryable=True, attempts=0)
+        for attempt in (1, 2):
+            try:
+                return self._json_client.chat.completions.create(**request), attempt
+            except Exception as exc:
+                hint = retry_hint(exc)
+                error = self._safe_error(exc, hint, attempt)
+                delay = hint.delay if hint.delay is not None else 0.75
+                can_retry = attempt == 1 and hint.retryable and delay <= 2.0
+                if hint.status_code == 429:
+                    cooldown = delay if can_retry or hint.delay is not None else 15.0
+                    if not hint.retryable:
+                        cooldown = 0.0
+                    with self._cooldown_lock:
+                        self._cooldowns[model_id] = max(
+                            self._cooldowns.get(model_id, 0.0), monotonic() + cooldown)
+                if not can_retry:
+                    raise error from None
+                sleep(delay)
+        raise AssertionError("Unreachable retry state")

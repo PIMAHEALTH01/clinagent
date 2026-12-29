@@ -5,6 +5,40 @@ def _text(value):
     # Treat registry/model strings as plain text within Markdown.
     return str(value).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\n"," ").replace("\r"," ").replace("|","\\|").replace("[","\\[").replace("]","\\]")
 
+def _registry_metadata(run, assessment):
+    protocol = (run.get("source_records", {}).get(assessment["nct_id"], {}).get("protocolSection") or {})
+    design = protocol.get("designModule") or {}
+    status = protocol.get("statusModule") or {}
+    phases = design.get("phases") or []
+    phase = ", ".join(str(value) for value in phases if value) if isinstance(phases, list) else str(phases)
+    start = (status.get("startDateStruct") or {}).get("date")
+    parts = [f"Study type: {_text(design.get('studyType') or 'Not reported')}",
+             f"Registry status: {_text(status.get('overallStatus') or 'Not reported')}"]
+    if phase:
+        parts.append("Phase: " + _text(phase))
+    if start:
+        parts.append("Start date: " + _text(start))
+    return " · ".join(parts)
+
+
+def render_preview(run: dict, limit: int = 8) -> str:
+    """Small record-supported result preview for the terminal chat status."""
+    records = [assessment for assessment in run.get("assessments", [])
+               if assessment["classification"] == "record_supported"]
+    if not records:
+        return ("No record-supported matches were established in the retrieved sample. "
+                "This does not establish that no trials exist.")
+    lines = ["**Record-supported trials**"]
+    for assessment in records[:limit]:
+        nct = assessment["nct_id"]
+        if not NCT.fullmatch(nct):
+            continue
+        lines.append(f"* [{nct}](https://clinicaltrials.gov/study/{nct}) — {_text(assessment['title'])} · {_registry_metadata(run, assessment)}")
+    if len(records) > limit:
+        lines.append(f"Showing {limit} of {len(records)}. Request the final result for all records.")
+    return "\n\n".join(lines)
+
+
 def render_report(run: dict) -> str:
     lines=["# Clinical-trial evidence report",
            f"Research question: {_text(run['question'])}",
@@ -27,6 +61,8 @@ def render_report(run: dict) -> str:
             f"{retrieval.get('total_count') if retrieval.get('total_count') is not None else 'unknown'}. "
             f"Coverage limited: {'yes' if retrieval.get('truncated') else 'no'}.",
             f"Retrieved at: {retrieval.get('retrieved_at','unknown')}."]
+    if run.get("planning_method") == "literal_condition":
+        lines.append("Method: deterministic literal condition lookup and registry-field verification; no LLM calls.")
     if retrieval.get("priority_terms"):
         lines.append("Priority retrieval also used positive wording: "+_text(retrieval["priority_terms"])+
                      ". This is a search aid, not proof of chemotherapy exclusion.")
@@ -49,6 +85,7 @@ def render_report(run: dict) -> str:
             nct=a["nct_id"]
             link=f"[{nct}](https://clinicaltrials.gov/study/{nct})" if NCT.fullmatch(nct) else _text(nct)
             lines.append(f"### {link} — {_text(a['title'])}")
+            lines.append(_registry_metadata(run, a))
             for f in a["findings"]:
                 c=constraints.get(f["constraint_id"],{})
                 lines.append(f"- **{f['constraint_id']} {f['status']}** — {_text(c.get('text',''))}: {_text(f['reason'])}"

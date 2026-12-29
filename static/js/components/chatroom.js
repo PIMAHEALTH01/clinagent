@@ -127,7 +127,9 @@ const ChatComponent = {
           finishResearchMessage(msg,
             `Research ${state.status === "partial" ? "completed with limitations" : "complete"}. ` +
             `${counts.record_supported || 0} record-supported candidates; ${counts.needs_review || 0} require review; ` +
-            `${counts.excluded_by_record || 0} excluded.\n\nType **final result** to read the evidence report, or **show audit** to download the complete snapshot.`);
+            `${counts.excluded_by_record || 0} excluded.\n\n` +
+            (state.preview ? state.preview + "\n\n" : "") +
+            "Type **final result** to read the evidence report, or **show audit** to download the complete snapshot.");
           return;
         }
         const progress = state.progress || {};

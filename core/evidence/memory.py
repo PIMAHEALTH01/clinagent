@@ -16,7 +16,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from .models import now
-from .reporting import render_report
+from .reporting import render_report, render_preview
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ class ResearchMemory:
             result.update(run_id=run_id, created_at=state["created_at"],
                           clarification_history=state["clarification_history"])
             state["planner_calls"] += result.get("metrics",{}).get("planner_calls",0)
-            state["planning_rounds"].append({k:result[k] for k in ("plan","prompt_versions","models","completed_at","status","error") if k in result})
+            state["planning_rounds"].append({k:result[k] for k in ("plan","prompt_versions","models","planning_method","model_calls","completed_at","status","error") if k in result})
             result["planning_rounds"] = deepcopy(state["planning_rounds"])
             if "metrics" in result:
                 result["metrics"]["planner_calls"] = state["planner_calls"]
@@ -156,6 +156,8 @@ class ResearchMemory:
             else:
                 state.pop("clarification",None)
                 result["report_markdown"] = render_report(result)
+                if result["status"] in ("complete", "partial"):
+                    result["preview"] = state["preview"] = render_preview(result)
                 self._write(run_id,state,result)
             logger.info(
                 "function=ResearchMemory.finish stage=run-persistence "
