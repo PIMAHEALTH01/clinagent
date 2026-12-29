@@ -73,21 +73,19 @@ const MarkdownParser = {
     // ─────────────────────────────────
     // 7. LINKS & IMAGES
     // ─────────────────────────────────
-    text = text
-      .replace(
-        /!\[([^\]]*)\]\(([^)]+)\)/g,
-        `<img src="$2" alt="$1"
-          onerror="this.src='https://via.placeholder.com/400x300?text=Image+Not+Found'" />`
-      )
-      .replace(
-        /\[([^\]]+)\]\(([^)]+)\)/g,
-        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
-      );
+    // Research output can contain untrusted registry text. Permit only web
+    // links and our same-origin audit URLs; do not load remote images.
+    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, "$1")
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) => {
+        const safe = /^(?:https?:\/\/[^\s<>"']+|\/research\/[a-f0-9]{32}\/audit(?:\?[^\s<>"']*)?)$/i.test(url);
+        return safe ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+      });
 
     // ─────────────────────────────────
     // 8. RESTORE CODE BLOCKS
     // ─────────────────────────────────
     text = text.replace(/@@CODEBLOCK_(\d+)@@/g, (_, i) => {
+      if (!codeBlocks[i]) return "";
       const { language, code } = codeBlocks[i];
       const highlighted = this.highlightCode(code, language);
       return `

@@ -224,6 +224,52 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             "openai/gpt-4o-mini",
         )
 
+    def test_json_completion_validates_object_and_reports_token_limit(self):
+        sdk = Mock()
+        provider = OpenAICompatibleProvider(
+            LLMSettings("openrouter", "router-key", DEFAULT_OPENROUTER_MODEL,
+                        OPENROUTER_BASE_URL, "OPENROUTER_API_KEY"), client=sdk)
+        sdk.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"trials":[]}'),finish_reason="stop")])
+        self.assertEqual(provider.complete_json([],max_tokens=1200),{"trials":[]})
+        args=sdk.chat.completions.create.call_args.kwargs
+        self.assertEqual(args["response_format"],{"type":"json_object"})
+        self.assertEqual(args["max_tokens"],1200)
+        sdk.chat.completions.create.return_value.choices[0].finish_reason="length"
+        with self.assertRaisesRegex(
+                LLMError,
+                r"finish_reason=length, max_tokens=4000") as caught:
+            provider.complete_json([])
+        self.assertIn("token limit", str(caught.exception))
+
+    def test_json_completion_reports_content_filter(self):
+        sdk = Mock()
+        sdk.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content=None),
+                finish_reason="content_filter",
+            )]
+        )
+        provider = OpenAICompatibleProvider(
+            LLMSettings("openrouter", "router-key", DEFAULT_OPENROUTER_MODEL,
+                        OPENROUTER_BASE_URL, "OPENROUTER_API_KEY"), client=sdk)
+        with self.assertRaisesRegex(
+                LLMError, "finish_reason=content_filter"):
+            provider.complete_json([])
+
+    def test_json_completion_reports_safe_http_failure_details(self):
+        class SDKError(Exception):
+            status_code = 401
+
+        sdk = Mock()
+        sdk.chat.completions.create.side_effect = SDKError("private response body")
+        provider = OpenAICompatibleProvider(
+            LLMSettings("openrouter", "router-key", DEFAULT_OPENROUTER_MODEL,
+                        OPENROUTER_BASE_URL, "OPENROUTER_API_KEY"), client=sdk)
+        with self.assertRaisesRegex(LLMError, "HTTP 401") as caught:
+            provider.complete_json([])
+        self.assertNotIn("private response body", str(caught.exception))
+
     def test_missing_key_is_reported(self):
         with self.assertRaisesRegex(LLMError, "OPENROUTER_API_KEY"):
             OpenAICompatibleProvider(

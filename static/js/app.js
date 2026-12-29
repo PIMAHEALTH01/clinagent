@@ -1,3 +1,22 @@
+function getConversationId() {
+  const key = "clinagent.conversation_id";
+  const createId = () =>
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+
+  try {
+    const savedId = window.localStorage.getItem(key);
+    if (savedId && savedId.length <= 128) return savedId;
+    const id = createId();
+    window.localStorage.setItem(key, id);
+    return id;
+  } catch (error) {
+    console.warn("Could not persist the conversation ID; using a temporary ID.", error);
+    return createId();
+  }
+}
+
 class App {
   constructor() {
     this.root = document.getElementById("root");
@@ -38,7 +57,11 @@ class App {
       existingChatView.remove();
     }
 
-    this.currentConversation = { id: 2, title: "Agentic AI", messages: [] };
+    this.currentConversation = {
+      id: getConversationId(),
+      title: "Agentic AI",
+      messages: [],
+    };
     const chat = ChatComponent.create(this.currentConversation, this.user);
     appContainer.appendChild(chat);
   }

@@ -21,6 +21,8 @@ from core.llm_provider import (
     configured_key_variable,
 )
 from core.utils import calculate_chunk_progress_percentage
+from core.evidence.bootstrap import create_research_service
+from core.evidence.http import research_blueprint, session_secret
 
 # clear_all_caches()
 
@@ -29,7 +31,7 @@ _CHUNK_SUMMARIZER_MODEL = configured_model("CHUNK_SUMMARIZER_MODEL")
 _GENERAL_MODEL = configured_model("FINAL_SUMMARIZER_MODEL")
 _LLM_PROVIDER_NAME = configured_provider_name()
 _LLM_PROVIDER = configured_provider()
-_CHUNK_SIZE = int(os.getenv("CHUNK_SIZE")) or 5
+_CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "5")) or 5
 _NO_CHUNK_AI_PROMPT = _CHUNK_MODEL_PROMPT = ("""
 You are a clinical research  summarizer.
 
@@ -82,6 +84,11 @@ logging.basicConfig(
 app = Flask(__name__, static_url_path="", static_folder="static")
 app.logger.setLevel(_LOG_LEVEL)
 app.config['CORS_HEADERS'] = 'Content-Type'
+app.secret_key = session_secret(app.instance_path)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=os.getenv("CLINAGENT_COOKIE_SECURE", "false").lower() == "true")
+app.register_blueprint(research_blueprint(
+    create_research_service(_LLM_PROVIDER, app.instance_path)))
 
 CORS(app, origins=["http://127.0.0.1:5050"])
 
@@ -180,6 +187,7 @@ def ask():
     ser input: {'id': '1764632899771', 'role': 'user',
     'content': "2 trials on breast cancer that doesn't involve chemotherapy", 'is_streaming': False, 'conversation_id': 2}
     """
+
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         app.logger.warning("Rejected invalid /ask JSON request request_id=%s",
@@ -573,4 +581,4 @@ def cache_inspect():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5050)
+    app.run(debug=False, port=5050)

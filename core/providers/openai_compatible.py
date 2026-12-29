@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -117,6 +118,22 @@ class OpenAICompatibleProvider:
                 f"{self._settings.provider} returned no usable text.")
         return content.strip()
 
+    def complete_json(
+        self, messages: list[dict[str, str]], *, model: str | None = None,
+        max_tokens: int = 4000,
+    ) -> dict:
+        completion = self._create_completion(
+            messages, model=model, temperature=0.0, json_mode=True,
+            max_tokens=max_tokens,
+        )
+        try:
+            result = json.loads(completion.content or "")
+        except (TypeError, ValueError):
+            raise LLMError("Provider returned invalid JSON.") from None
+        if not isinstance(result, dict):
+            raise LLMError("Provider returned a non-object JSON response.")
+        return result
+
     def complete_with_tools(
         self,
         messages: list[dict[str, str]],
@@ -140,6 +157,8 @@ class OpenAICompatibleProvider:
         temperature: float | None = None,
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
+        json_mode: bool = False,
+        max_tokens: int | None = None,
     ) -> ProviderCompletion:
 
         model_id = (
@@ -151,6 +170,11 @@ class OpenAICompatibleProvider:
         request: dict[str, Any] = {"model": model_id, "messages": messages}
         if temperature is not None:
             request["temperature"] = temperature
+        if json_mode:
+            request["response_format"] = {"type": "json_object"}
+            request["timeout"] = 35.0
+        if max_tokens is not None:
+            request["max_tokens"] = max_tokens
         if tools is not None:
             request["tools"] = tools
             request["tool_choice"] = tool_choice
@@ -159,11 +183,26 @@ class OpenAICompatibleProvider:
         except Exception as exc:
             status = getattr(exc, "status_code", None)
             detail = f" (HTTP {status})" if isinstance(status, int) else ""
+            error_type = type(exc).__name__
             raise LLMError(
-                f"{self._settings.provider} request failed{detail}."
+                f"{self._settings.provider} request failed{detail} "
+                f"({error_type})."
             ) from None
 
         choices = getattr(response, "choices", None)
+        finish_reason = (
+            getattr(choices[0], "finish_reason", None) if choices else None
+        )
+        if json_mode and finish_reason == "length":
+            raise LLMError(
+                "Provider JSON response hit the token limit "
+                f"(finish_reason=length, max_tokens={max_tokens})."
+            )
+        if json_mode and finish_reason == "content_filter":
+            raise LLMError(
+                "Provider blocked the JSON response "
+                "(finish_reason=content_filter)."
+            )
         message = choices[0].message if choices else None
         content = getattr(message, "content", None)
         raw_tool_calls = getattr(message, "tool_calls", None) or []

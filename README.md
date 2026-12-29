@@ -1,4 +1,17 @@
-# 🧬 Clinical Trials AI Search & Summarization Platform
+# Clinagent: auditable clinical-trial research
+
+The default chat uses POST /research/chat for the evidence pipeline:
+intent → at most two clarification probes → full ClinicalTrials.gov records →
+constraint verification → persisted report and audit. Use **final result** or
+**show audit** in chat to retrieve the saved answer without another LLM or registry call.
+
+See [Evidence pipeline: audit, architecture, configuration, API and testing](docs/evidence-pipeline.md).
+The evidence app uses the existing OpenRouter/OpenAI configuration and a local
+SQLite research store; Redis/Celery are not needed for evidence execution.
+Run python clinagent_mcp.py as before. The original POST /ask route and its
+legacy documentation below remain unchanged. Do not enter patient-identifiable data.
+
+---
 
 An AI-powered search application that retrieves clinical trials from **ClinicalTrials.gov**, summarizes results using **LLMs**, and delivers fast, paginated insights through a **ChatGPT-like UI**.
 
@@ -24,7 +37,7 @@ Built for **low latency**, **scalability**, and **clean separation of concerns**
 ```text
 User Query
    ↓
-/ask (API)
+/ask (legacy API)
    ↓
 Query Normalizer (LLM)
    ↓
@@ -167,7 +180,7 @@ http://127.0.0.1:5050
 
 ## 🔌 API Endpoints
 
-### `/ask` — Submit Query
+### `/ask` — Legacy Submit Query
 
 ```http
 POST /ask

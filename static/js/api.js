@@ -55,10 +55,10 @@ const API = {
 
   async getAssistantResponse(conversationId, message) {
     try {
-      const response = await fetch(Config.getApiUrl(`/ask`), {
+      const response = await fetch(Config.getApiUrl(`/research/chat`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message, role: "user" }),
+        body: JSON.stringify({ message, role: "user", conversation_id: String(conversationId) }),
       });
 
       if (!response.ok) {
@@ -85,6 +85,15 @@ const API = {
       console.error("Fetch failed:", err);
       throw err;
     }
+  },
+
+  async getResearchStatus(conversationId, runId) {
+    const query = new URLSearchParams({ conversation_id: String(conversationId) });
+    const response = await fetch(
+      Config.getApiUrl(`/research/${encodeURIComponent(runId)}/status?${query}`),
+    );
+    if (!response.ok) throw new Error("Could not retrieve research status.");
+    return response.json();
   },
 
   //http://127.0.0.1:5000/job_status?job_id=query:729204d47061f731

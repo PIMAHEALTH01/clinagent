@@ -19,6 +19,11 @@ class LLMProvider(Protocol):
         temperature: float = 0.0,
     ) -> str: ...
 
+    def complete_json(
+        self, messages: list[dict[str, str]], *, model: str | None = None,
+        max_tokens: int = 4000,
+    ) -> dict: ...
+
     def complete_with_tools(
         self,
         messages: list[dict[str, str]],
