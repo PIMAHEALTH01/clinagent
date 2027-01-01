@@ -126,7 +126,8 @@ class OpenAICompatibleProvider:
             client = OpenAI(**options)
         self._settings = settings
         self._client = client
-        self._json_client = client if external_client else client.with_options(max_retries=0)
+        self._json_client = client if external_client else client.with_options(
+            max_retries=0)
         self._cooldown_lock = Lock()
         self._cooldowns = {}
 
@@ -157,9 +158,11 @@ class OpenAICompatibleProvider:
         try:
             result = json.loads(completion.content or "")
         except (TypeError, ValueError):
-            raise LLMError("Provider returned invalid JSON.", attempts=completion.attempts) from None
+            raise LLMError("Provider returned invalid JSON.",
+                           attempts=completion.attempts) from None
         if not isinstance(result, dict):
-            raise LLMError("Provider returned a non-object JSON response.", attempts=completion.attempts)
+            raise LLMError(
+                "Provider returned a non-object JSON response.", attempts=completion.attempts)
         return JSONCompletion(result, model_used=completion.model_used, attempts=completion.attempts)
 
     def complete_with_tools(
@@ -213,7 +216,8 @@ class OpenAICompatibleProvider:
             try:
                 response = self._client.chat.completions.create(**request)
             except Exception as exc:
-                raise self._safe_error(exc, retry_hint(exc), attempts) from None
+                raise self._safe_error(
+                    exc, retry_hint(exc), attempts) from None
 
         choices = getattr(response, "choices", None)
         finish_reason = (
@@ -242,7 +246,8 @@ class OpenAICompatibleProvider:
             for call in raw_tool_calls
         ]
         actual_model = getattr(response, "model", None)
-        actual_model = actual_model if isinstance(actual_model, str) else model_id
+        actual_model = actual_model if isinstance(
+            actual_model, str) else model_id
         return ProviderCompletion(content, tool_calls, actual_model, attempts)
 
     def _safe_error(self, exc, hint, attempts):

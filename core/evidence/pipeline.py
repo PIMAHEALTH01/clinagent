@@ -47,7 +47,8 @@ class EvidencePipeline:
             len(clarification_history) + 1, skip_clarification,
         )
         progress("planning", {})
-        direct_plan = literal_condition_plan(question) if not clarification_history else None
+        direct_plan = literal_condition_plan(
+            question) if not clarification_history else None
         run["planning_method"] = "literal_condition" if direct_plan else "llm"
         run["verification_method"] = "registry_fields" if direct_plan else "llm_with_source_validation"
         if direct_plan:
@@ -65,8 +66,10 @@ class EvidencePipeline:
                     "clarifications_remaining": remaining,
                 }
                 run["metrics"]["planner_calls"] += 1
-                planner_response = self.planner.complete(PLAN_SYSTEM, planner_payload)
-                run["model_calls"].extend(self._trace(planner_response, self.planner.model, "planner"))
+                planner_response = self.planner.complete(
+                    PLAN_SYSTEM, planner_payload)
+                run["model_calls"].extend(self._trace(
+                    planner_response, self.planner.model, "planner"))
                 try:
                     plan = parse_plan(planner_response)
                 except ValueError as validation_error:
@@ -80,13 +83,16 @@ class EvidencePipeline:
                         f"{validation_error} Return only a corrected JSON object "
                         "matching the requested schema. Do not add prose."
                     )
-                    planner_response = self.planner.complete(PLAN_SYSTEM + correction, planner_payload)
-                    run["model_calls"].extend(self._trace(planner_response, self.planner.model, "planner"))
+                    planner_response = self.planner.complete(
+                        PLAN_SYSTEM + correction, planner_payload)
+                    run["model_calls"].extend(self._trace(
+                        planner_response, self.planner.model, "planner"))
                     run["metrics"]["planner_calls"] += 1
                     plan = parse_plan(planner_response)
         except Exception as exc:
             if isinstance(exc, ModelCallError):
-                run["model_calls"].extend(self._trace(exc, self.planner.model, "planner", failed=True))
+                run["model_calls"].extend(self._trace(
+                    exc, self.planner.model, "planner", failed=True))
                 diagnostic = f"Language model request failed: {exc}"
             elif isinstance(exc, ValueError):
                 diagnostic = f"Planner response was invalid: {exc}"
@@ -206,7 +212,8 @@ class EvidencePipeline:
                 batch_results = [validate_trial(
                     r, plan, idx, trunc, None) for r, idx, trunc in batches[i-1]]
                 batch_error = f"Batch {i} failed ({type(exc).__name__})."
-                trace = self._trace(exc, self.verifier.model, "verifier", failed=True, batch=i)
+                trace = self._trace(exc, self.verifier.model,
+                                    "verifier", failed=True, batch=i)
                 logger.error(
                     "function=EvidencePipeline.run stage=verification "
                     "state=batch_failed run_id=%s batch=%d error_type=%s",
@@ -261,13 +268,15 @@ class EvidencePipeline:
         error, trace = None, []
         try:
             response = self.verifier.complete(VERIFY_SYSTEM, payload)
-            trace = self._trace(response, self.verifier.model, "verifier", batch=batch_index)
+            trace = self._trace(response, self.verifier.model,
+                                "verifier", batch=batch_index)
             rows = response.get("trials")
             if not isinstance(rows, list):
                 raise ValueError("Missing trial list")
         except Exception as exc:
             if not trace:
-                trace = self._trace(exc, self.verifier.model, "verifier", failed=True, batch=batch_index)
+                trace = self._trace(exc, self.verifier.model,
+                                    "verifier", failed=True, batch=batch_index)
             if (isinstance(exc, ModelCallError)
                     and "finish_reason=length" in str(exc)
                     and len(batch) > 1):
@@ -326,7 +335,8 @@ class EvidencePipeline:
     def _trace(response, model, stage, *, failed=False, batch=None):
         trace = getattr(response, "trace", None)
         if trace is None:
-            trace = [{"requested_model": model, "outcome": "error" if failed else "success"}]
+            trace = [{"requested_model": model,
+                      "outcome": "error" if failed else "success"}]
         return [dict(entry, stage=stage, **({"batch": batch} if batch is not None else {}))
                 for entry in trace]
 

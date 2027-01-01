@@ -136,16 +136,16 @@ Launch python clinagent_mcp.py, browse http://127.0.0.1:5050.
 The evidence path uses native SQLite and a two-job local executor, not Celery or Redis;
 legacy routes still import existing dependencies.
 
-| Setting                     |                         Default |
-| --------------------------- | ------------------------------: |
-| EVIDENCE_MAX_CANDIDATES     |                    60 (max 250) |
-| EVIDENCE_BATCH_SIZE         |                               3 |
-| EVIDENCE_VERIFY_WORKERS     |            2 free, otherwise 6 (shared across runs) |
-| EVIDENCE_MAX_CLARIFICATIONS |                               2 |
-| EVIDENCE_TTL_SECONDS        |                           86400 |
-| EVIDENCE_MAX_RUNS           |                              32 |
-| EVIDENCE_PLAN_MAX_TOKENS     | 8000                            |
-| EVIDENCE_DB_PATH            | Flask instance/research.sqlite3 |
+| Setting                     |                                  Default |
+| --------------------------- | ---------------------------------------: |
+| EVIDENCE_MAX_CANDIDATES     |                             60 (max 250) |
+| EVIDENCE_BATCH_SIZE         |                                        3 |
+| EVIDENCE_VERIFY_WORKERS     | 2 free, otherwise 6 (shared across runs) |
+| EVIDENCE_MAX_CLARIFICATIONS |                                        2 |
+| EVIDENCE_TTL_SECONDS        |                                    86400 |
+| EVIDENCE_MAX_RUNS           |                                       32 |
+| EVIDENCE_PLAN_MAX_TOKENS    |                                     8000 |
+| EVIDENCE_DB_PATH            |          Flask instance/research.sqlite3 |
 
 Single app process only: don't use multiple Gunicorn workers sharing this database; the
 executor is process-local and on restart interrupted jobs are marked failed. Completed snapshots

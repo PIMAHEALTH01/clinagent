@@ -12,7 +12,9 @@ const ChatComponent = {
       try {
         // // const data = await API.getMessages(conversation.id);
         // messages = conversation.messages || [];
-        messages = messageStore.getAllMessages().filter(m => m.conversation_id === conversation.id);
+        messages = messageStore
+          .getAllMessages()
+          .filter((m) => m.conversation_id === conversation.id);
         render();
         scrollToBottom();
       } catch (error) {
@@ -25,9 +27,10 @@ const ChatComponent = {
 
       try {
         const userMessage = {
-          id: typeof crypto !== "undefined" && crypto.randomUUID
-            ? crypto.randomUUID()
-            : Date.now() + "-" + Math.random().toString(36).slice(2),
+          id:
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : Date.now() + "-" + Math.random().toString(36).slice(2),
           role: "user",
           content: content,
           isStreaming: false,
@@ -39,9 +42,10 @@ const ChatComponent = {
         scrollToBottom();
 
         const assistantMessage = {
-          id: typeof crypto !== "undefined" && crypto.randomUUID
-            ? crypto.randomUUID()
-            : Date.now() + "-" + Math.random().toString(36).slice(2),
+          id:
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : Date.now() + "-" + Math.random().toString(36).slice(2),
           role: "system",
           content: "",
           isStreaming: true,
@@ -115,32 +119,45 @@ const ChatComponent = {
         const state = await API.getResearchStatus(conversation.id, msg.jobId);
         if (!msg.isStreaming) return;
         if (state.status === "needs_clarification") {
-          finishResearchMessage(msg, state.clarification + "\n\nReply to clarify, or type **skip clarification**.");
+          finishResearchMessage(
+            msg,
+            state.clarification +
+              "\n\nReply to clarify, or type **skip clarification**.",
+          );
           return;
         }
         if (state.status === "failed") {
-          finishResearchMessage(msg, state.error + "\n\nType **show audit** for the saved status.");
+          finishResearchMessage(
+            msg,
+            state.error + "\n\nType **show audit** for the saved status.",
+          );
           return;
         }
         if (state.status === "complete" || state.status === "partial") {
           const counts = state.counts || {};
-          finishResearchMessage(msg,
+          finishResearchMessage(
+            msg,
             `Research ${state.status === "partial" ? "completed with limitations" : "complete"}. ` +
-            `${counts.record_supported || 0} record-supported candidates; ${counts.needs_review || 0} require review; ` +
-            `${counts.excluded_by_record || 0} excluded.\n\n` +
-            (state.preview ? state.preview + "\n\n" : "") +
-            "Type **final result** to read the evidence report, or **show audit** to download the complete snapshot.");
+              `${counts.record_supported || 0} record-supported candidates; ${counts.needs_review || 0} require review; ` +
+              `${counts.excluded_by_record || 0} excluded.\n\n` +
+              (state.preview ? state.preview + "\n\n" : "") +
+              "Type **final result** to read the evidence report, or **show audit** to download the complete snapshot.",
+          );
           return;
         }
         const progress = state.progress || {};
-        msg.processingMessage = state.status === "verifying" && progress.total != null
-          ? `Verifying ${progress.verified || 0} of ${progress.total} records…`
-          : `Research: ${state.status}…`;
+        msg.processingMessage =
+          state.status === "verifying" && progress.total != null
+            ? `Verifying ${progress.verified || 0} of ${progress.total} records…`
+            : `Research: ${state.status}…`;
         render();
         await this.sleep(1200);
       }
       if (msg.isStreaming) {
-        finishResearchMessage(msg, "Research may still be running. Type **research status** or **final result** to check.");
+        finishResearchMessage(
+          msg,
+          "Research may still be running. Type **research status** or **final result** to check.",
+        );
       }
     };
 
@@ -205,8 +222,11 @@ const ChatComponent = {
     const stopStreaming = () => {
       if (isStreaming && currentStreamingMessageId) {
         const pending = messageStore.getMessage(currentStreamingMessageId);
-        if (pending) finishResearchMessage(pending,
-          "Stopped waiting. Research continues server-side; type **research status** to check.");
+        if (pending)
+          finishResearchMessage(
+            pending,
+            "Stopped waiting. Research continues server-side; type **research status** to check.",
+          );
       }
     };
 
@@ -451,7 +471,9 @@ const ChatComponent = {
     };
 
     const render = () => {
-      messages = messageStore.getAllMessages().filter(m => m.conversation_id === conversation.id);
+      messages = messageStore
+        .getAllMessages()
+        .filter((m) => m.conversation_id === conversation.id);
       chatView.innerHTML = `
         <div class="chat-header">
           <button class="mobile-menu-btn" id="mobile-menu-btn">
